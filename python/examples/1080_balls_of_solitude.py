@@ -37,8 +37,12 @@ args = gymutil.parse_arguments(
         {"name": "--all_collisions", "action": "store_true", "help": "Simulate all collisions"},
         {"name": "--no_collisions", "action": "store_true", "help": "Ignore all collisions"}])
 
+print(f"config = {args}")
+
 # configure sim
 sim_params = gymapi.SimParams()
+# args.physics_engine == gymapi.SIM_PHYSX
+
 if args.physics_engine == gymapi.SIM_FLEX:
     sim_params.flex.shape_collision_margin = 0.25
     sim_params.flex.num_outer_iterations = 4
@@ -46,23 +50,27 @@ if args.physics_engine == gymapi.SIM_FLEX:
 elif args.physics_engine == gymapi.SIM_PHYSX:
     sim_params.substeps = 1
     sim_params.physx.solver_type = 1
-    sim_params.physx.num_position_iterations = 4
-    sim_params.physx.num_velocity_iterations = 1
-    sim_params.physx.num_threads = args.num_threads
-    sim_params.physx.use_gpu = args.use_gpu
+    sim_params.physx.num_position_iterations = 4        # 位置迭代
+    sim_params.physx.num_velocity_iterations = 1        # 速度迭代
+    sim_params.physx.num_threads = args.num_threads     # 物理线程数
+    sim_params.physx.use_gpu = args.use_gpu             # 物理使用gpu
 
 sim_params.use_gpu_pipeline = False
 if args.use_gpu_pipeline:
     print("WARNING: Forcing CPU pipeline.")
 
+# 主机号,设备号,物理engine,sim param
 sim = gym.create_sim(args.compute_device_id, args.graphics_device_id, args.physics_engine, sim_params)
 if sim is None:
     print("*** Failed to create sim")
     quit()
+# print(f"sim = {sim}")
+
 
 # add ground plane
 plane_params = gymapi.PlaneParams()
 gym.add_ground(sim, plane_params)
+# print(f"sim = {sim}")
 
 # create viewer
 viewer = gym.create_viewer(sim, gymapi.CameraProperties())
@@ -85,14 +93,23 @@ env_upper = gymapi.Vec3(env_spacing, env_spacing, env_spacing)
 envs = []
 
 # subscribe to spacebar event for reset
+# 单击Gym Visualization page后，space + R, to reset
+gym.subscribe_viewer_keyboard_event(viewer, gymapi.KEY_SPACE, "space_shoot")
 gym.subscribe_viewer_keyboard_event(viewer, gymapi.KEY_R, "reset")
 
-# set random seed
+# set random seed, randomlize np.random
 np.random.seed(17)
 
+
+# num_envs = 18
+# num_per_row = 2
 for i in range(num_envs):
     # create env
+    # in simluation, create , create  num_per_row**2, env
+    # 每组环境有隐藏的空间范围，env_lower to env_upper
+    # 在sim中创建环境，若未到num_per_row，直到拼成num_per_row
     env = gym.create_env(sim, env_lower, env_upper, num_per_row)
+
     envs.append(env)
 
     # generate random bright color
@@ -109,10 +126,16 @@ for i in range(num_envs):
     y = min_coord+4
     while n > 0:
         z = min_coord
+        # z从min_coord=-0.5*(n-1)*ball_spacing加到0.5*(n-1)*ball_space
         for j in range(n):
+            # x从min_coord=-0.5*(n-1)*ball_spacing加到0.5*(n-1)*ball_space
             x = min_coord
             for k in range(n):
                 pose.p = gymapi.Vec3(x, 1.5 + y, z)
+                # print(f"pose = {dir(pose)}")
+            # pose = <isaacgym._bindings.linux-x86_64.gym_38.Transform object at 0x794c6ad958b0>
+            # 代表Transform对象，用transform的方法访问，
+            # dir获取对象的属性和方法，help用于获取详细的文档和使用说明
 
                 # Set up collision filtering.
                 if args.all_collisions:
@@ -136,10 +159,12 @@ for i in range(num_envs):
                     collision_filter = 0
 
                 ahandle = gym.create_actor(env, asset, pose, None, collision_group, collision_filter)
+                # print(f"method of actor handler = {dir(ahandle)}")
                 gym.set_rigid_body_color(env, ahandle, 0, gymapi.MESH_VISUAL_AND_COLLISION, color)
 
                 x += ball_spacing
             z += ball_spacing
+        # n--控制y成金字塔排列
         y += ball_spacing
         n -= 1
         min_coord = -0.5 * (n - 1) * ball_spacing
@@ -169,5 +194,6 @@ while not gym.query_viewer_has_closed(viewer):
     # This synchronizes the physics simulation with the rendering rate.
     gym.sync_frame_time(sim)
 
+# clean up
 gym.destroy_viewer(viewer)
 gym.destroy_sim(sim)

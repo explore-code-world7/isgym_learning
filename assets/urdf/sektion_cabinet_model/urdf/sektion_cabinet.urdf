@@ -47,6 +47,7 @@
     <visual name="drawer_top_visual">
       <origin rpy="0  0  0" xyz="0  0  0"/>
       <geometry>
+        <!-- create geometry meshes -->
         <mesh filename="package://sektion_cabinet_model/meshes/drawer.obj" scale="1.0 1.0 1.0"/>
       </geometry>
       <material name="Front" />
@@ -75,6 +76,7 @@
       </geometry>
       <material name="Grey" />
     </visual>
+    <!-- 表示3个不同的碰撞形状 -->
     <collision name="drawer_handle_top_collision">
       <!--<origin xyz="0.305 0 0.01" rpy="1.575 0 0"/>-->
       <origin xyz="0.303 0 0.01" rpy="1.575 0 0"/>

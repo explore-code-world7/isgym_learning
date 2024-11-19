@@ -97,11 +97,24 @@ for i in range(num_envs):
     color = gymapi.Vec3(c[0], c[1], c[2])
 
     ahandle = gym.create_actor(env, asset, pose, "actor", i, 1)
+    actor_state = gym.get_actor_rigid_body_states(env, ahandle, gymapi.STATE_ALL)
+    print(f"env {i},\n actor.pos.p = {actor_state['pose']['p']}\n actor.pos.r={actor_state['pose']['r']}")
+    print(f"actor.vel.linear = {actor_state['vel']['linear']}\n velocity={actor_state['vel']['angular']}\n")
     handles.append(ahandle)
+    # print(f"methods on actor handle is \n{dir(ahandle)}")
     gym.set_rigid_body_color(env, ahandle, 0, gymapi.MESH_VISUAL_AND_COLLISION, color)
 
 mid = 0.5 * env_spacing * (num_per_row - 1)
 gym.viewer_camera_look_at(viewer, None, gymapi.Vec3(20, mid, 5), gymapi.Vec3(0, mid, 1))
+
+
+env_states = gym.get_env_rigid_body_states(env, gymapi.STATE_ALL)
+sim_states = gym.get_sim_rigid_body_states(sim, gymapi.STATE_ALL)
+print(f"env_states = {env_states}")
+# print(f"env.pos = {env_states["pose"]}")
+# print(f"env.vel = {env_states["vel"]}")
+
+# print(f"sim_states = {sim_states}")
 
 gym.prepare_sim(sim)
 
@@ -110,6 +123,7 @@ rb_states = gymtorch.wrap_tensor(rb_tensor)
 rb_positions = rb_states[:, 0:3].view(num_envs, num_bodies, 3)
 
 force_offset = 0.2
+
 
 frame_count = 0
 while not gym.query_viewer_has_closed(viewer):
@@ -126,6 +140,9 @@ while not gym.query_viewer_has_closed(viewer):
         gym.apply_rigid_body_force_at_pos_tensors(sim, gymtorch.unwrap_tensor(forces), gymtorch.unwrap_tensor(force_positions), gymapi.ENV_SPACE)
 
         force_offset = -force_offset
+
+    # actor_0_state = gym.get_actor_rigid_body_states(env, handles[0], gymapi.STATE_ALL)
+    # [Error] [carb.gym.plugin] Function GymGetActorRigidBodyStates cannot be used with the GPU pipeline after simulation starts.  Please use the tensor API if possible.  See docs/programming/tensors.html for more info.
 
     # step the physics
     gym.simulate(sim)

@@ -12,7 +12,7 @@ import torch
 import numpy as np
 
 
-def to_torch(x, dtype=torch.float, device='cuda:0', requires_grad=False):
+def to_torch(x, dtype=torch.float32, device='cuda:0', requires_grad=False):
     return torch.tensor(x, dtype=dtype, device=device, requires_grad=requires_grad)
 
 
@@ -132,7 +132,7 @@ def get_basis_vector(q, v):
     return quat_rotate(q, v)
 
 
-def get_axis_params(value, axis_idx, x_value=0., dtype=np.float, n_dims=3):
+def get_axis_params(value, axis_idx, x_value=0., dtype=np.float32, n_dims=3):
     """construct arguments to `Vec` according to axis index.
     """
     zs = np.zeros((n_dims,))
@@ -146,7 +146,7 @@ def get_axis_params(value, axis_idx, x_value=0., dtype=np.float, n_dims=3):
 @torch.jit.script
 def copysign(a, b):
     # type: (float, Tensor) -> Tensor
-    a = torch.tensor(a, device=b.device, dtype=torch.float).repeat(b.shape[0])
+    a = torch.tensor(a, device=b.device, dtype=torch.float32).repeat(b.shape[0])
     return torch.abs(a) * torch.sign(b)
 
 

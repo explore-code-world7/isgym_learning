@@ -109,6 +109,7 @@ if args.num_columns == 1:
 else:
     scales = [args.min_scale + scale_range * c / (args.num_columns - 1) for c in range(args.num_columns)]
 
+
 for i, asset in enumerate(assets):
     for scale in scales:
         # create env
@@ -120,6 +121,7 @@ for i, asset in enumerate(assets):
         pose.p = gymapi.Vec3(0.0, 2, 0.0)
         pose.r = gymapi.Quat(-0.707107, 0.0, 0.0, 0.707107)
 
+        # create actor
         actor_handle = gym.create_actor(env, asset, pose, "actor", i, 1)
         actor_handles.append(actor_handle)
 
