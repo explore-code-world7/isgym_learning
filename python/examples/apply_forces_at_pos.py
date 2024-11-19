@@ -46,6 +46,7 @@ elif args.physics_engine == gymapi.SIM_FLEX and not args.use_gpu_pipeline:
 else:
     raise Exception("GPU pipeline is only available with PhysX")
 
+args.use_gpu_pipeline = False
 sim_params.use_gpu_pipeline = args.use_gpu_pipeline
 device = args.sim_device if args.use_gpu_pipeline else 'cpu'
 
@@ -85,9 +86,13 @@ env_upper = gymapi.Vec3(env_spacing, env_spacing, env_spacing)
 # set random seed
 np.random.seed(17)
 
+
 envs = []
 handles = []
+restore_list = []
+dof_list = []
 for i in range(num_envs):
+    # env *4, ahandle是env中的句柄
     # create env
     env = gym.create_env(sim, env_lower, env_upper, num_per_row)
     envs.append(env)
@@ -96,10 +101,28 @@ for i in range(num_envs):
     c = 0.5 + 0.5 * np.random.random(3)
     color = gymapi.Vec3(c[0], c[1], c[2])
 
+    # ahandle是创建actor返回的句柄,int ...
     ahandle = gym.create_actor(env, asset, pose, "actor", i, 1)
+    # print(f"ahandle = {ahandle}")
     actor_state = gym.get_actor_rigid_body_states(env, ahandle, gymapi.STATE_ALL)
-    print(f"env {i},\n actor.pos.p = {actor_state['pose']['p']}\n actor.pos.r={actor_state['pose']['r']}")
-    print(f"actor.vel.linear = {actor_state['vel']['linear']}\n velocity={actor_state['vel']['angular']}\n")
+    # print(f"type of actor_state = {type(actor_state)}")
+
+    # print("()"*100)
+    # print(f"env {i},\n actor.pos.p = {actor_state['pose']['p']}\n actor.pos.r={actor_state['pose']['r']}")
+    # print(f"actor.vel.linear = {actor_state['vel']['linear']}\n angular={actor_state['vel']['angular']}\n")
+
+    index = gym.find_actor_rigid_body_index(env, ahandle, "front_left_leg", gymapi.DOMAIN_ACTOR)
+    index2 = gym.find_actor_rigid_body_index(env, ahandle, "front_right_leg", gymapi.DOMAIN_ACTOR)
+    # print(f"actor_index = {index, index2}")
+
+    # dof_states=(pos,velocity)
+    dof_states = gym.get_actor_dof_states(env, ahandle, gymapi.STATE_ALL)
+    # print(f"dof_states = {dof_states}")
+    # print(f"front_left_leg.state = {dof_states[index]}, front_right_leg.state = {dof_states[index2]}")
+    dof_list.append(dof_states)
+
+    restore_list.append(actor_state)
+
     handles.append(ahandle)
     # print(f"methods on actor handle is \n{dir(ahandle)}")
     gym.set_rigid_body_color(env, ahandle, 0, gymapi.MESH_VISUAL_AND_COLLISION, color)
@@ -108,12 +131,16 @@ mid = 0.5 * env_spacing * (num_per_row - 1)
 gym.viewer_camera_look_at(viewer, None, gymapi.Vec3(20, mid, 5), gymapi.Vec3(0, mid, 1))
 
 
+# test env,有哪些接口
+# print(env)
+print(dir(env))
+print(f"handles={handles}")
+print(f"restore_list={restore_list}")
+
 env_states = gym.get_env_rigid_body_states(env, gymapi.STATE_ALL)
 sim_states = gym.get_sim_rigid_body_states(sim, gymapi.STATE_ALL)
-print(f"env_states = {env_states}")
-# print(f"env.pos = {env_states["pose"]}")
-# print(f"env.vel = {env_states["vel"]}")
-
+# (position, transform)*9
+# print(f"env.states = {env_states}")
 # print(f"sim_states = {sim_states}")
 
 gym.prepare_sim(sim)
@@ -123,7 +150,6 @@ rb_states = gymtorch.wrap_tensor(rb_tensor)
 rb_positions = rb_states[:, 0:3].view(num_envs, num_bodies, 3)
 
 force_offset = 0.2
-
 
 frame_count = 0
 while not gym.query_viewer_has_closed(viewer):
@@ -140,6 +166,30 @@ while not gym.query_viewer_has_closed(viewer):
         gym.apply_rigid_body_force_at_pos_tensors(sim, gymtorch.unwrap_tensor(forces), gymtorch.unwrap_tensor(force_positions), gymapi.ENV_SPACE)
 
         force_offset = -force_offset
+
+        index = gym.find_actor_rigid_body_index(env, ahandle, "front_left_leg", gymapi.DOMAIN_ACTOR)
+        index2 = gym.find_actor_rigid_body_index(env, ahandle, "front_right_leg", gymapi.DOMAIN_ACTOR)
+        print(f"actor_index = {index, index2}")
+
+        # dof_states=(pos,velocity)
+        dof_states = gym.get_actor_dof_states(env, ahandle, gymapi.STATE_ALL)
+        # print(f"dof_states = {dof_states}")
+        print(f"front_left_leg.state = {dof_states[index]}, front_right_leg.state = {dof_states[index2]}")
+
+        # gym.set_env_rigid_body_states(env, torch.tensor(sim_states), gymapi.STATE_ALL)
+        # [Error] [carb.gym.plugin] Function GymSetEnvRigidBodyStates cannot be used with the GPU pipeline after simulation starts.  Please use the tensor API if possible.  See docs/programming/tensors.html for more info.
+
+    if (frame_count - 199) % 200 == 0:
+        # envs = gym.get_env(sim)
+        # for i in range(num_envs):
+        for i in range(gym.get_env_count(sim)):
+            env = gym.get_env(sim, i)
+            gym.set_actor_rigid_body_states(env, handles[i], restore_list[i], gymapi.STATE_ALL)
+            # gym.set_actor_rigid_body_states(envs[i], handles[i], restore_list[i], gymapi.STATE_ALL)
+            # gym.set_actor_dof_states(env, handles[i], dof_states[i], gymapi.STATE_ALL)
+        # gym.set_actor_rigid_body_states(env, handles[1], restore_list[1], gymapi.STATE_ALL)
+        # gym.set_actor_rigid_body_states(env, handles[2], restore_list[2], gymapi.STATE_ALL)
+        # gym.set_actor_rigid_body_states(env, handles[3], restore_list[3], gymapi.STATE_ALL)
 
     # actor_0_state = gym.get_actor_rigid_body_states(env, handles[0], gymapi.STATE_ALL)
     # [Error] [carb.gym.plugin] Function GymGetActorRigidBodyStates cannot be used with the GPU pipeline after simulation starts.  Please use the tensor API if possible.  See docs/programming/tensors.html for more info.
