@@ -104,7 +104,7 @@ actor_handles = []
 
 for i, asset in enumerate(assets):
     # create env
-    env = gym.create_env(sim, env_lower, env_upper, num_per_row)
+    env = gym.create_env(sim, env_lower, env_upper, num_per_row)    # 每次在模拟中创建一个新的环境，并放置Actor
     envs.append(env)
 
     # add actor

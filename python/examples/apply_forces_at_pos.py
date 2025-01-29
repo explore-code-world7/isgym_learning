@@ -143,6 +143,7 @@ sim_states = gym.get_sim_rigid_body_states(sim, gymapi.STATE_ALL)
 # print(f"env.states = {env_states}")
 # print(f"sim_states = {sim_states}")
 
+# initialize the internal data structures used by the tensor API
 gym.prepare_sim(sim)
 
 rb_tensor = gym.acquire_rigid_body_state_tensor(sim)
@@ -155,8 +156,19 @@ frame_count = 0
 while not gym.query_viewer_has_closed(viewer):
 
     if (frame_count - 99) % 200 == 0:
-
         gym.refresh_rigid_body_state_tensor(sim)
+
+        _root_tensor = gym.acquire_actor_root_state_tensor(sim)
+        root_tensor = gymtorch.wrap_tensor(_root_tensor)
+        print(f"len of root_tensor = {len(root_tensor)}")
+        root_position = root_tensor[:, 0:3]
+        root_orientation = root_tensor[:, 3:7]
+        root_linvels = root_tensor[:, 7:10]
+        root_angvels = root_tensor[:, 10:13]
+        print(f"root_position =\n {root_position}")
+        print(f"root_orientation =\n {root_orientation}")
+        print(f"root_linvels =\n {root_linvels}")
+        print(f"root_angvels =\n {root_angvels}")
 
         # set forces and force positions for ant root bodies (first body in each env)
         forces = torch.zeros((num_envs, num_bodies, 3), device=device, dtype=torch.float)
@@ -185,11 +197,11 @@ while not gym.query_viewer_has_closed(viewer):
         for i in range(gym.get_env_count(sim)):
             env = gym.get_env(sim, i)
             gym.set_actor_rigid_body_states(env, handles[i], restore_list[i], gymapi.STATE_ALL)
-            # gym.set_actor_rigid_body_states(envs[i], handles[i], restore_list[i], gymapi.STATE_ALL)
-            # gym.set_actor_dof_states(env, handles[i], dof_states[i], gymapi.STATE_ALL)
-        # gym.set_actor_rigid_body_states(env, handles[1], restore_list[1], gymapi.STATE_ALL)
-        # gym.set_actor_rigid_body_states(env, handles[2], restore_list[2], gymapi.STATE_ALL)
-        # gym.set_actor_rigid_body_states(env, handles[3], restore_list[3], gymapi.STATE_ALL)
+            gym.set_actor_rigid_body_states(envs[i], handles[i], restore_list[i], gymapi.STATE_ALL)
+            gym.set_actor_dof_states(env, handles[i], dof_states[i], gymapi.STATE_ALL)
+        gym.set_actor_rigid_body_states(env, handles[1], restore_list[1], gymapi.STATE_ALL)
+        gym.set_actor_rigid_body_states(env, handles[2], restore_list[2], gymapi.STATE_ALL)
+        gym.set_actor_rigid_body_states(env, handles[3], restore_list[3], gymapi.STATE_ALL)
 
     # actor_0_state = gym.get_actor_rigid_body_states(env, handles[0], gymapi.STATE_ALL)
     # [Error] [carb.gym.plugin] Function GymGetActorRigidBodyStates cannot be used with the GPU pipeline after simulation starts.  Please use the tensor API if possible.  See docs/programming/tensors.html for more info.

@@ -151,8 +151,8 @@ for i in range(num_envs):
         # add box actor
         pose = gymapi.Transform()
         pose.p = gymapi.Vec3(0.0, 0.5, 0.0)
-        pose.r = gymapi.Quat(0, 0, 0, 1)
-        box_handle = gym.create_actor(env, asset_box, pose, "actor1", i, 0)
+        pose.r = gymapi.Quat(0, 2, 2, 1)        # 怎么改变四元数呢?
+        box_handle = gym.create_actor(env, asset_box, pose, "actor1", i, 0) # actor 创建的时候要制定位置和姿态
         actor_handles.append(box_handle)
 
         # set restitution for box actor
@@ -209,7 +209,7 @@ while not gym.query_viewer_has_closed(viewer):
 
     # step the physics
     gym.simulate(sim)
-    gym.fetch_results(sim, True)
+    gym.fetch_results(sim, True)    #get 
 
     # update the viewer
     gym.step_graphics(sim)

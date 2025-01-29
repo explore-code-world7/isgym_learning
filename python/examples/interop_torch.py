@@ -108,7 +108,7 @@ for i in range(num_envs):
     cam_props.height = 128
     cam_props.enable_tensors = True
     cam_handle = gym.create_camera_sensor(env, cam_props)
-    gym.set_camera_location(cam_handle, env, gymapi.Vec3(5, 1, 0), gymapi.Vec3(0, 1, 0))
+    gym.set_camera_location(cam_handle, env, gymapi.Vec3(5, 1, 0), gymapi.Vec3(0, 1, 0))        # 设置在指定位置
     cams.append(cam_handle)
 
     # obtain camera tensor

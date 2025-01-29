@@ -67,6 +67,7 @@ if sim is None:
 plane_params = gymapi.PlaneParams()
 gym.add_ground(sim, gymapi.PlaneParams())
 
+
 if not args.headless:
     # create viewer using the default camera properties
     viewer = gym.create_viewer(sim, gymapi.CameraProperties())
@@ -231,10 +232,11 @@ while True:
                 depth_image[depth_image < -10] = -10
 
                 # flip the direction so near-objects are light and far objects are dark
-                normalized_depth = -255.0*(depth_image/np.min(depth_image + 1e-4))
+                print(f"depth max = {np.max(depth_image)}, depth min={np.min(depth_image)}")    # depth is all negative
+                normalized_depth = -255.0*(depth_image/np.min(depth_image + 1e-4))              # contract and flatten to [0,256]
 
                 # Convert to a pillow image and write it to disk
-                normalized_depth_image = im.fromarray(normalized_depth.astype(np.uint8), mode="L")
+                normalized_depth_image = im.fromarray(normalized_depth.astype(np.uint8), mode="L")      # PIL.Image
                 normalized_depth_image.save("graphics_images/depth_env%d_cam%d_frame%d.jpg" % (i, j, frame_count))
 
     if not args.headless:
