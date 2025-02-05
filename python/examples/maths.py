@@ -43,9 +43,9 @@ print()
 
 # Quaternions from roll, pitch, yaw
 qx2 = gymapi.Quat.from_euler_zyx(0.5 * math.pi, 0, 0)
-qy2 = gymapi.Quat.from_euler_zyx(0, 0.5 * math.pi, 0)
+qy2 = gymapi.Quat.from_euler_zyx(0, 0.5 * math.pi, 0)   # =绕y轴转\pi/2
 qz2 = gymapi.Quat.from_euler_zyx(0, 0, 0.5 * math.pi)
-print("(%f, %f, %f, %f)" % (qx2.x, qx2.y, qx2.z, qx2.w))
+print("(%f, %f, %f, %f)" % (qx2.x, qx2.y, qx2.z, qx2.w))        # 对应轴角 ((1,0,0), \pi/2)
 print("(%f, %f, %f, %f)" % (qy2.x, qy2.y, qy2.z, qy2.w))
 print("(%f, %f, %f, %f)" % (qz2.x, qz2.y, qz2.z, qz2.w))
 print()
@@ -62,13 +62,15 @@ print()
 # Quaternion multiplication and normalization
 qxy = (qx1 * qy2).normalize()
 
-c = qx1.rotate(a)
-d = qy1.rotate(a)
+c = qx1.rotate(a)       # 绕x轴旋转\pi/2
+d = qy1.rotate(a)       # 绕y轴旋转\pi/2
+f = qy2.rotate(a)       # 绕y轴转\pi/2
 e = qxy.rotate(a)
 print("(%f, %f, %f)" % (a.x, a.y, a.z))
 print("(%f, %f, %f)" % (c.x, c.y, c.z))
-print("(%f, %f, %f)" % (d.x, d.y, d.z))
-print("(%f, %f, %f)" % (e.x, e.y, e.z))
+print("(%f, %f, %f)" % (d.x, d.y, d.z))     # 轴角法和zyx是等价的
+print("(%f, %f, %f)" % (f.x, f.y, f.z))
+print("(%f, %f, %f)" % (e.x, e.y, e.z))     # 先绕y轴转pi/2，再绕x轴转\pi/2
 print()
 
 # Quaternion inverse

@@ -106,13 +106,13 @@ for i in range(num_envs):
     cam_props = gymapi.CameraProperties()
     cam_props.width = 128
     cam_props.height = 128
-    cam_props.enable_tensors = True
+    cam_props.enable_tensors = True     # direct access of tensors without need to copy from GPU to CPU
     cam_handle = gym.create_camera_sensor(env, cam_props)
     gym.set_camera_location(cam_handle, env, gymapi.Vec3(5, 1, 0), gymapi.Vec3(0, 1, 0))        # 设置在指定位置
     cams.append(cam_handle)
 
     # obtain camera tensor
-    cam_tensor = gym.get_camera_image_gpu_tensor(sim, env, cam_handle, gymapi.IMAGE_COLOR)
+    cam_tensor = gym.get_camera_image_gpu_tensor(sim, env, cam_handle, gymapi.IMAGE_COLOR)      # tensor access
     print("Got camera tensor with shape", cam_tensor.shape)
 
     # wrap camera tensor in a pytorch tensor

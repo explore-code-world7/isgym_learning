@@ -37,7 +37,7 @@ def control_ik(dpose, damping, j_eef, num_envs):
     u = (j_eef_T @ torch.inverse(j_eef @ j_eef_T + lmbda) @ dpose).view(num_envs, 7)
     return u
 
-
+# multi-stage control in nut-bolt
 class ScrewFSM:
 
     def __init__(self, sim_dt, nut_height, bolt_height, screw_speed, screw_limit_angle, device, env_idx):

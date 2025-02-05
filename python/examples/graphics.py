@@ -132,6 +132,7 @@ for i in range(num_envs):
     env = gym.create_env(sim, env_lower, env_upper, 4)
     envs.append(env)
     num_assets = len(assets)
+    # print(f"assets' num = {num_assets}")
     for j in range(num_assets):
         # Lay out assets in a grid within the environment. Start actor 0 at a height of 10 so
         # the camera attachment is apparent in output images
@@ -145,11 +146,13 @@ for i in range(num_envs):
         z = d * (0.5 + np.floor(j/grid))
         actor_pose = gymapi.Transform()
         actor_pose.p = gymapi.Vec3(x, y, z)
+        # print(f"x,y,z={x},{y},{z}")
         actor_pose.r = gymapi.Quat(-0.707107, 0.0, 0.0, 0.707107)
         asset_name = "asset_%d" % j
         handle = gym.create_actor(env, assets[j], actor_pose, asset_name, i, 1, 0)
         actor_handles[i].append(handle)
 
+print(f"sim_params={sim_params.up_axis}")
 
 # Create 2 cameras in each environment, one which views the origin of the environment
 # and one which is attached to the 0th body of the 0th actor and moves with that actor
@@ -163,8 +166,18 @@ for i in range(num_envs):
     # Set a fixed position and look-target for the first camera
     # position and target location are in the coordinate frame of the environment
     h1 = gym.create_camera_sensor(envs[i], camera_properties)
-    camera_position = gymapi.Vec3(1.5, 1, 1.5)
+    # camera_position = gymapi.Vec3(1.5, 1, 1.5)
+    # camera_position = gymapi.Vec3(0, 1, 0)
+    # camera_position = gymapi.Vec3(1, 0, 0)    
+    # camera_position = gymapi.Vec3(0.1, 1, 0.1) 
+    if sim_params.up_axis == gymapi.UP_AXIS_Y:
+        camera_position = gymapi.Vec3(0, 1, 0.1)   
+        # camera_position = gymapi.Vec3(0, 1, 0)   
+    else:
+        camera_position = gymapi.Vec3(0, 0, 1)
+
     camera_target = gymapi.Vec3(0, 0, 0)
+    print(f"position = {camera_position}, target = {camera_target}")
     gym.set_camera_location(h1, envs[i], camera_position, camera_target)
     camera_handles[i].append(h1)
 
@@ -232,7 +245,7 @@ while True:
                 depth_image[depth_image < -10] = -10
 
                 # flip the direction so near-objects are light and far objects are dark
-                print(f"depth max = {np.max(depth_image)}, depth min={np.min(depth_image)}")    # depth is all negative
+                # print(f"depth max = {np.max(depth_image)}, depth min={np.min(depth_image)}")    # depth is all negative
                 normalized_depth = -255.0*(depth_image/np.min(depth_image + 1e-4))              # contract and flatten to [0,256]
 
                 # Convert to a pillow image and write it to disk

@@ -25,6 +25,7 @@ import random
 import time
 
 
+# 这是代表什么意思
 def quat_axis(q, axis=0):
     basis_vec = torch.zeros(q.shape[0], 3, device=q.device)
     basis_vec[:, axis] = 1
@@ -39,30 +40,33 @@ def orientation_error(desired, current):
 
 def cube_grasping_yaw(q, corners):
     """ returns horizontal rotation required to grasp cube """
-    rc = quat_rotate(q, corners)
-    yaw = (torch.atan2(rc[:, 1], rc[:, 0]) - 0.25 * math.pi) % (0.5 * math.pi)
-    theta = 0.5 * yaw
+    rc = quat_rotate(q, corners)        # 空间向量，按单位四元数表示的矩阵，旋转得goal转向
+    yaw = (torch.atan2(rc[:, 1], rc[:, 0]) - 0.25 * math.pi) % (0.5 * math.pi)      # 计算俯仰角
+    theta = 0.5 * yaw       # tensor
+    # print(f"theta={theta}")
     w = theta.cos()
     x = torch.zeros_like(w)
     y = torch.zeros_like(w)
     z = theta.sin()
-    yaw_quats = torch.stack([x, y, z, w], dim=-1)
+    yaw_quats = torch.stack([x, y, z, w], dim=-1)       # 相当于绕Z轴旋转yaw
+        # since 绕z轴, K=(0,0,1), quaterion = (0, 0, cos (yaw/2), sin(yaw/2))
     return yaw_quats
 
 
 def control_ik(dpose):
     global damping, j_eef, num_envs
     # solve damped least squares
-    j_eef_T = torch.transpose(j_eef, 1, 2)
+    # print(f"j_eef_T.shape = {j_eef.shape}")   # j_eef.shape = (256, 6, 7), dpose = (256, 6)
+    j_eef_T = torch.transpose(j_eef, 1, 2)          #(256, 7, 6)
     lmbda = torch.eye(6, device=device) * (damping ** 2)
-    u = (j_eef_T @ torch.inverse(j_eef @ j_eef_T + lmbda) @ dpose).view(num_envs, 7)
-    return u
+    u = (j_eef_T @ torch.inverse(j_eef @ j_eef_T + lmbda) @ dpose).view(num_envs, 7)    # J^T(J@J^T+\lmbda)d_{pose}
+    return u        # (256, link_dof=7)
 
 
 def control_osc(dpose):
     global kp, kd, kp_null, kd_null, default_dof_pos_tensor, mm, j_eef, num_envs, dof_pos, dof_vel, hand_vel
-    mm_inv = torch.inverse(mm)
-    m_eef_inv = j_eef @ mm_inv @ torch.transpose(j_eef, 1, 2)
+    mm_inv = torch.inverse(mm)      # [256, 7, 7]
+    m_eef_inv = j_eef @ mm_inv @ torch.transpose(j_eef, 1, 2)   
     m_eef = torch.inverse(m_eef_inv)
     u = torch.transpose(j_eef, 1, 2) @ m_eef @ (
         kp * dpose - kd * hand_vel.unsqueeze(-1))
@@ -206,6 +210,8 @@ default_dof_pos_tensor = to_torch(default_dof_pos, device=device)
 # get link index of panda hand, which we will use as end effector
 franka_link_dict = gym.get_asset_rigid_body_dict(franka_asset)
 franka_hand_index = franka_link_dict["panda_hand"]
+print(f"franka_link_dict={franka_link_dict}")
+# print(f"franka_hand_index={franka_hand_index}")
 
 # configure env grid
 num_envs = args.num_envs
@@ -271,6 +277,7 @@ for i in range(num_envs):
     hand_handle = gym.find_actor_rigid_body_handle(env, franka_handle, "panda_hand")
     hand_pose = gym.get_rigid_transform(env, hand_handle)
     init_pos_list.append([hand_pose.p.x, hand_pose.p.y, hand_pose.p.z])
+    print(f"hand pose ={hand_pose.p.x, hand_pose.p.y, hand_pose.p.z}")
     init_rot_list.append([hand_pose.r.x, hand_pose.r.y, hand_pose.r.z, hand_pose.r.w])
 
     # get global index of hand in rigid body state tensor
@@ -292,9 +299,10 @@ init_pos = torch.Tensor(init_pos_list).view(num_envs, 3).to(device)
 init_rot = torch.Tensor(init_rot_list).view(num_envs, 4).to(device)
 
 # hand orientation for grasping
-down_q = torch.stack(num_envs * [torch.tensor([1.0, 0.0, 0.0, 0.0])]).to(device).view((num_envs, 4))
+down_q = torch.stack(num_envs * [torch.tensor([1.0, 0.0, 0.0, 0.0])]).to(device).view((num_envs, 4))    # v=0,无旋转
+    # 绕x轴旋转180’
 
-# box corner coords, used to determine grasping yaw
+# box corner coords, used to determine grasping yaw+
 box_half_size = 0.5 * box_size
 corner_coord = torch.Tensor([box_half_size, box_half_size, box_half_size])
 corners = torch.stack(num_envs * [corner_coord]).to(device)
@@ -304,13 +312,20 @@ down_dir = torch.Tensor([0, 0, -1]).to(device).view(1, 3)
 
 # get jacobian tensor
 # for fixed-base franka, tensor has shape (num envs, 10, 6, 9)
+# 10 = link (velocities) nums, 9 = dof nums, 6= linear + angular velocity
+# it seems as link velocity = (link num, dof num)*(dof velocity), Jacobian transform
+# if freed, base has 6 dofs, which is mobile, Jacobian matrix has (num_envs, 11, 6, 15)
 _jacobian = gym.acquire_jacobian_tensor(sim, "franka")
 jacobian = gymtorch.wrap_tensor(_jacobian)
+print(f"jacobian's shape = {jacobian.shape}")
 
 # jacobian entries corresponding to franka hand
-j_eef = jacobian[:, franka_hand_index - 1, :, :7]
+j_eef = jacobian[:, franka_hand_index - 1, :, :7]   # just consider transform of
+    # joints = hand from motion
+    # links = franka_hand
 
-# get mass matrix tensor
+# get mass matrix tensor, [num_envs, dof_num, dof_num]
+# Euler equation: N=CI\dot w +w\times CIw;      Force~Angular velocity
 _massmatrix = gym.acquire_mass_matrix_tensor(sim, "franka")
 mm = gymtorch.wrap_tensor(_massmatrix)
 mm = mm[:, :7, :7]          # only need elements corresponding to the franka arm
@@ -319,18 +334,47 @@ mm = mm[:, :7, :7]          # only need elements corresponding to the franka arm
 _rb_states = gym.acquire_rigid_body_state_tensor(sim)
 rb_states = gymtorch.wrap_tensor(_rb_states)
 
+# print actor list
+actor_dict = {}
+for i in range(gym.get_actor_count(envs[0])):
+    actor_dict[i] = gym.get_actor_name(envs[0], i)
+print(f"actor dict = {actor_dict}")
+
 # get dof state tensor
 _dof_states = gym.acquire_dof_state_tensor(sim)
-dof_states = gymtorch.wrap_tensor(_dof_states)
-dof_pos = dof_states[:, 0].view(num_envs, 9, 1)
-dof_vel = dof_states[:, 1].view(num_envs, 9, 1)
+# 查询dof names
+table_dof = gym.get_actor_dof_dict(envs[0], 0)
+box_dof = gym.get_actor_dof_dict(envs[0], 1)
+franka_dof = gym.get_actor_dof_dict(envs[0], 2)
+# print("table")
+# print(table_dof)
+# print("box")
+# print(box_dof)
+# but how many dofs are there?
+print(f"franka's dof_dict = {franka_dof}")
+# each dof has position and velocity variables
+print(f"franka's dof property = {gym.get_actor_dof_properties(envs[0], 2)}")        # 输出每个自由度的值
+# ( True, -2.8973,  2.8973, 1, 2.175, 87., 400., 40., 0., 0.)
+# hasLimits, lower, upper, driveMode, stiffness, damping, velocity, effort, friction, armature
 
+# 对所有env的dof一并操作
+# each dof has 2 components, position and velocity
+dof_states = gymtorch.wrap_tensor(_dof_states)
+dof_pos = dof_states[:, 0].view(num_envs, 9, 1)     # [256, 9, 1]
+dof_vel = dof_states[:, 1].view(num_envs, 9, 1)
 # Create a tensor noting whether the hand should return to the initial position
 hand_restart = torch.full([num_envs], False, dtype=torch.bool).to(device)
 
 # Set action tensors
 pos_action = torch.zeros_like(dof_pos).squeeze(-1)
 effort_action = torch.zeros_like(pos_action)
+
+# Classic operator:
+# transform joint accelerator to joint torque/force
+# where accelerator require design
+
+# Compute force from diff:
+
 
 # simulation loop
 while not gym.query_viewer_has_closed(viewer):
@@ -345,65 +389,100 @@ while not gym.query_viewer_has_closed(viewer):
     gym.refresh_jacobian_tensors(sim)
     gym.refresh_mass_matrix_tensors(sim)
 
+    # acquire box and hand positions
     box_pos = rb_states[box_idxs, :3]
-    box_rot = rb_states[box_idxs, 3:7]
+    box_rot = rb_states[box_idxs, 3:7]      # rot = rotation
 
     hand_pos = rb_states[hand_idxs, :3]
     hand_rot = rb_states[hand_idxs, 3:7]
-    hand_vel = rb_states[hand_idxs, 7:]
+    hand_vel = rb_states[hand_idxs, 7:]     # rigid body states表示asset各个link的位姿速度；
+                                            # root body states表示asset原点的位姿速度
 
     to_box = box_pos - hand_pos
     box_dist = torch.norm(to_box, dim=-1).unsqueeze(-1)
     box_dir = to_box / box_dist
-    box_dot = box_dir @ down_dir.view(3, 1)
+    box_dot = box_dir @ down_dir.view(3, 1)     # 手与box的方向是否逼近竖直向下
 
     # how far the hand should be from box for grasping
     grasp_offset = 0.11 if controller == "ik" else 0.10
 
     # determine if we're holding the box (grippers are closed and box is near)
     gripper_sep = dof_pos[:, 7] + dof_pos[:, 8]
-    gripped = (gripper_sep < 0.045) & (box_dist < grasp_offset + 0.5 * box_size)
+    print(f"gripper_sep = {dof_pos[0,7:9]}")
+    # print(dof_pos[:,7])
+    # print(dof_pos[:,8])
+    # print("pos\n"*100)
+    # print(f"dof_pos = {dof_pos.shape}")
+    gripped = (gripper_sep < 0.045) & (box_dist < grasp_offset + 0.5 * box_size)    # 抓手和box足够近
+        # gripped=True, 抓取成功; 
 
-    yaw_q = cube_grasping_yaw(box_rot, corners)
-    box_yaw_dir = quat_axis(yaw_q, 0)
-    hand_yaw_dir = quat_axis(hand_rot, 0)
+    # roll: 滚动， pitch: 俯仰， yaw: 偏航
+    yaw_q = cube_grasping_yaw(box_rot, corners)     # corners=[z/2, z/2, z/2]的quaterion
+        # yaw_q代表gripper需要到达的角度, 是四元数
+#here
+    # print(f"corners={corners[0],corners.shape[0]}")
+    box_yaw_dir = quat_axis(yaw_q, 0)           # 将[1,0,0]旋转yaw_q的方向,得到box坐标系下的yaw轴方向向量
+    hand_yaw_dir = quat_axis(hand_rot, 0)       # 将[1,0,0]旋转手的朝向，得到hand坐标系下的yaw轴方向向量
     yaw_dot = torch.bmm(box_yaw_dir.view(num_envs, 1, 3), hand_yaw_dir.view(num_envs, 3, 1)).squeeze(-1)
+        # 衡量手的朝向和抓手需要的朝向，是否足够逼近(内积足够大)
 
     # determine if we have reached the initial position; if so allow the hand to start moving to the box
     to_init = init_pos - hand_pos
     init_dist = torch.norm(to_init, dim=-1)
     hand_restart = (hand_restart & (init_dist > 0.02)).squeeze(-1)
+        # 和初始位置的距离>0.02, hand_restart = False; 和原始位置足够近， hand_restart=True
     return_to_start = (hand_restart | gripped.squeeze(-1)).unsqueeze(-1)
+        # 和原始位置足够近，且未抓取，return_to_start = False
+        # 原本，when gripped=False, but init_dist>0.02,above 0.6, return_to_start = True, 表示要先到达原始坐标
+        # 如果直接用原来，box_dist不一致，gripped=False, ini_dist>0.02 but height < 0.6, return_to_start=False, 导致来回摇晃
+        # 因此不能沿用，原来的代码的判断太多，手动判断
 
     # if hand is above box, descend to grasp offset
     # otherwise, seek a position above the box
+    # 这是移动的过程
+    # 会一直往box+grasp_offset的方向移动，即使到达目标位置，等待grasp's judgement
     above_box = ((box_dot >= 0.99) & (yaw_dot >= 0.95) & (box_dist < grasp_offset * 3)).squeeze(-1)
+            #   手在box正上方       手的朝向和抓取需要的朝向一致    手和box的距离足够近
     grasp_pos = box_pos.clone()
     grasp_pos[:, 2] = torch.where(above_box, box_pos[:, 2] + grasp_offset, box_pos[:, 2] + grasp_offset * 2.5)
+            # 如果位于box正上方，               目标高度 = box_z+grasp_offset   else = box_z+2.5*grasp_offset
 
     # compute goal position and orientation
-    goal_pos = torch.where(return_to_start, init_pos, grasp_pos)
+    goal_pos = torch.where(return_to_start, init_pos, grasp_pos)        
+        # 和原始位置足够近，且未抓取，目标位置 = grasp_pos; 
     goal_rot = torch.where(return_to_start, init_rot, quat_mul(down_q, quat_conjugate(yaw_q)))
+        #                                   回到起始位置            绕x轴转180’- gripper需要达到的角度
+        # 绕x轴旋转180'= 抓手要向下，要按x轴转180'，让finger朝下， hand的original pose应该是向上
+        # 用抓紧来判断 goal_pos和goal_rot
+
 
     # compute position and orientation error
-    pos_err = goal_pos - hand_pos
-    orn_err = orientation_error(goal_rot, hand_rot)
-    dpose = torch.cat([pos_err, orn_err], -1).unsqueeze(-1)
+    pos_err = goal_pos - hand_pos           # 目标位置-当前位置
+    orn_err = orientation_error(goal_rot, hand_rot)     # 目标手的旋转角度- 当前手的角度, [num_env, 3]
+    dpose = torch.cat([pos_err, orn_err], -1).unsqueeze(-1)     # [num_env, 6=3+3]
+    # print("&"*100)
+    # print(f"dpose.shape = {dpose.shape}, pos_err.shape = {pos_err.shape}, orn_err.shape = {orn_err.shape}")
 
     # Deploy control based on type
+    # 按ik公式或者osc公式从端侧error输出joint_torques/accelerator
     if controller == "ik":
-        pos_action[:, :7] = dof_pos.squeeze(-1)[:, :7] + control_ik(dpose)
+        # print("ik\n"*50)
+        pos_action[:, :7] = dof_pos.squeeze(-1)[:, :7] + control_ik(dpose)  # 手指之上的关节的, u(cmd)=joint position 
     else:       # osc
-        effort_action[:, :7] = control_osc(dpose)
+        # print('osc\n'*50)
+        effort_action[:, :7] = control_osc(dpose)       # u(cmd) = joint force/torque
 
     # gripper actions depend on distance between hand and box
+    # 当hand和box到达grasp_offset interval,拉紧gripper
     close_gripper = (box_dist < grasp_offset + 0.02) | gripped
     # always open the gripper above a certain height, dropping the box and restarting from the beginning
     hand_restart = hand_restart | (box_pos[:, 2] > 0.6)
     keep_going = torch.logical_not(hand_restart)
     close_gripper = close_gripper & keep_going.unsqueeze(-1)
     grip_acts = torch.where(close_gripper, torch.Tensor([[0., 0.]] * num_envs).to(device), torch.Tensor([[0.04, 0.04]] * num_envs).to(device))
-    pos_action[:, 7:9] = grip_acts
+        # 如果足够近，位置设为[0,0], 表示抓取，一直抓直到抓到目标
+        # 否则，位置设为[0.4,0.4]，表示张开
+    pos_action[:, 7:9] = grip_acts      # 最后两个维度，表示是否抓取
 
     # Deploy actions
     gym.set_dof_position_target_tensor(sim, gymtorch.unwrap_tensor(pos_action))
