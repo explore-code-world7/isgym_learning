@@ -70,162 +70,443 @@ def control_osc(dpose):
     return u.squeeze(-1)
 
 
+
+# set random seed
+np.random.seed(42)
+
+torch.set_printoptions(precision=4, sci_mode=False)
+
+# acquire gym interface
+gym = gymapi.acquire_gym()
+
+# parse arguments
+
+# Add custom arguments
+custom_parameters = [
+    {"name": "--controller", "type": str, "default": "ik",
+     "help": "Controller to use for Franka. Options are {ik, osc}"},
+    {"name": "--num_envs", "type": int, "default": 256, "help": "Number of environments to create"},
+]
+args = gymutil.parse_arguments(
+    description="Franka Jacobian Inverse Kinematics (IK) + Operational Space Control (OSC) Example",
+    custom_parameters=custom_parameters,
+)
+
+# Grab controller
+controller = args.controller
+assert controller in {"ik", "osc"}, f"Invalid controller specified -- options are (ik, osc). Got: {controller}"
+
+# set torch device
+device = args.sim_device if args.use_gpu_pipeline else 'cpu'
+
+# configure sim
+sim_params = gymapi.SimParams()
+sim_params.up_axis = gymapi.UP_AXIS_Z
+sim_params.gravity = gymapi.Vec3(0.0, 0.0, -9.8)
+sim_params.dt = 1.0 / 60.0
+sim_params.substeps = 2
+sim_params.use_gpu_pipeline = args.use_gpu_pipeline
+if args.physics_engine == gymapi.SIM_PHYSX:
+    sim_params.physx.solver_type = 1
+    sim_params.physx.num_position_iterations = 8
+    sim_params.physx.num_velocity_iterations = 1
+    sim_params.physx.rest_offset = 0.0
+    sim_params.physx.contact_offset = 0.001
+    sim_params.physx.friction_offset_threshold = 0.001
+    sim_params.physx.friction_correlation_distance = 0.0005
+    sim_params.physx.num_threads = args.num_threads
+    sim_params.physx.use_gpu = args.use_gpu
+else:
+    raise Exception("This example can only be used with PhysX")
+
+# Set controller parameters
+# IK params
+damping = 0.05
+
+# OSC params
+kp = 150.
+kd = 2.0 * np.sqrt(kp)
+kp_null = 10.
+kd_null = 2.0 * np.sqrt(kp_null)
+
+# create sim
+sim = gym.create_sim(args.compute_device_id, args.graphics_device_id, args.physics_engine, sim_params)
+if sim is None:
+    raise Exception("Failed to create sim")
+
+# create viewer
+viewer = gym.create_viewer(sim, gymapi.CameraProperties())
+if viewer is None:
+    raise Exception("Failed to create viewer")
+
+asset_root = "../../assets"
+
+# create table asset
+table_dims = gymapi.Vec3(0.6, 1.0, 0.4)
+asset_options = gymapi.AssetOptions()
+asset_options.fix_base_link = True
+table_asset = gym.create_box(sim, table_dims.x, table_dims.y, table_dims.z, asset_options)
+
+# create box asset
+box_size = 0.045
+asset_options = gymapi.AssetOptions()
+box_asset = gym.create_box(sim, box_size, box_size, box_size, asset_options)
+
+# load franka asset
+franka_asset_file = "urdf/franka_description/robots/franka_panda.urdf"
+asset_options = gymapi.AssetOptions()
+asset_options.armature = 0.01
+asset_options.fix_base_link = True
+asset_options.disable_gravity = True
+asset_options.flip_visual_attachments = True
+franka_asset = gym.load_asset(sim, asset_root, franka_asset_file, asset_options)
+
+# configure franka dofs
+franka_dof_props = gym.get_asset_dof_properties(franka_asset)
+franka_lower_limits = franka_dof_props["lower"]
+franka_upper_limits = franka_dof_props["upper"]
+franka_ranges = franka_upper_limits - franka_lower_limits
+franka_mids = 0.3 * (franka_upper_limits + franka_lower_limits)
+
+# use position drive for all dofs
+if controller == "ik":
+    franka_dof_props["driveMode"][:7].fill(gymapi.DOF_MODE_POS)
+    franka_dof_props["stiffness"][:7].fill(400.0)
+    franka_dof_props["damping"][:7].fill(40.0)
+else:       # osc
+    franka_dof_props["driveMode"][:7].fill(gymapi.DOF_MODE_EFFORT)
+    franka_dof_props["stiffness"][:7].fill(0.0)
+    franka_dof_props["damping"][:7].fill(0.0)
+# grippers
+franka_dof_props["driveMode"][7:].fill(gymapi.DOF_MODE_POS)
+franka_dof_props["stiffness"][7:].fill(800.0)
+franka_dof_props["damping"][7:].fill(40.0)
+
+# default dof states and position targets
+franka_num_dofs = gym.get_asset_dof_count(franka_asset)
+default_dof_pos = np.zeros(franka_num_dofs, dtype=np.float32)
+default_dof_pos[:7] = franka_mids[:7]
+# grippers open
+default_dof_pos[7:] = franka_upper_limits[7:]
+
+default_dof_state = np.zeros(franka_num_dofs, gymapi.DofState.dtype)
+default_dof_state["pos"] = default_dof_pos
+
+# send to torch
+default_dof_pos_tensor = to_torch(default_dof_pos, device=device)
+
+# get link index of panda hand, which we will use as end effector
+franka_link_dict = gym.get_asset_rigid_body_dict(franka_asset)
+franka_hand_index = franka_link_dict["panda_hand"]
+print(f"franka_link_dict={franka_link_dict}")
+# print(f"franka_hand_index={franka_hand_index}")
+
+# configure env grid
+num_envs = args.num_envs
+num_per_row = int(math.sqrt(num_envs))
+spacing = 1.0
+env_lower = gymapi.Vec3(-spacing, -spacing, 0.0)
+env_upper = gymapi.Vec3(spacing, spacing, spacing)
+print("Creating %d environments" % num_envs)
+
+franka_pose = gymapi.Transform()
+franka_pose.p = gymapi.Vec3(0, 0, 0)
+
+table_pose = gymapi.Transform()
+table_pose.p = gymapi.Vec3(0.5, 0.0, 0.5 * table_dims.z)
+
+box_pose = gymapi.Transform()
+
+envs = []
+box_idxs = []
+hand_idxs = []
+init_pos_list = []
+init_rot_list = []
+
+# add ground plane
+plane_params = gymapi.PlaneParams()
+plane_params.normal = gymapi.Vec3(0, 0, 1)
+gym.add_ground(sim, plane_params)
+
+for i in range(num_envs):
+    # create env
+    env = gym.create_env(sim, env_lower, env_upper, num_per_row)
+    envs.append(env)
+
+    # add table
+    table_handle = gym.create_actor(env, table_asset, table_pose, "table", i, 0)
+
+    # add box
+    box_pose.p.x = table_pose.p.x + np.random.uniform(-0.2, 0.1)
+    box_pose.p.y = table_pose.p.y + np.random.uniform(-0.3, 0.3)
+    box_pose.p.z = table_dims.z + 0.5 * box_size
+    box_pose.r = gymapi.Quat.from_axis_angle(gymapi.Vec3(0, 0, 1), np.random.uniform(-math.pi, math.pi))
+    box_handle = gym.create_actor(env, box_asset, box_pose, "box", i, 0)
+    color = gymapi.Vec3(np.random.uniform(0, 1), np.random.uniform(0, 1), np.random.uniform(0, 1))
+    gym.set_rigid_body_color(env, box_handle, 0, gymapi.MESH_VISUAL_AND_COLLISION, color)
+
+    # get global index of box in rigid body state tensor
+    box_idx = gym.get_actor_rigid_body_index(env, box_handle, 0, gymapi.DOMAIN_SIM)
+    box_idxs.append(box_idx)
+
+    # add franka
+    franka_handle = gym.create_actor(env, franka_asset, franka_pose, "franka", i, 2)
+
+    # set dof properties
+    gym.set_actor_dof_properties(env, franka_handle, franka_dof_props)
+
+    # set initial dof states
+    gym.set_actor_dof_states(env, franka_handle, default_dof_state, gymapi.STATE_ALL)
+
+    # set initial position targets
+    gym.set_actor_dof_position_targets(env, franka_handle, default_dof_pos)
+
+    # get inital hand pose
+    hand_handle = gym.find_actor_rigid_body_handle(env, franka_handle, "panda_hand")
+    hand_pose = gym.get_rigid_transform(env, hand_handle)
+    init_pos_list.append([hand_pose.p.x, hand_pose.p.y, hand_pose.p.z])
+    print(f"hand pose ={hand_pose.p.x, hand_pose.p.y, hand_pose.p.z}")
+    init_rot_list.append([hand_pose.r.x, hand_pose.r.y, hand_pose.r.z, hand_pose.r.w])
+
+    # get global index of hand in rigid body state tensor
+    hand_idx = gym.find_actor_rigid_body_index(env, franka_handle, "panda_hand", gymapi.DOMAIN_SIM)
+    hand_idxs.append(hand_idx)
+
+# point camera at middle env
+cam_pos = gymapi.Vec3(4, 3, 2)
+cam_target = gymapi.Vec3(-4, -3, 0)
+middle_env = envs[num_envs // 2 + num_per_row // 2]
+gym.viewer_camera_look_at(viewer, middle_env, cam_pos, cam_target)
+
+# ==== prepare tensors =====
+# from now on, we will use the tensor API that can run on CPU or GPU
+gym.prepare_sim(sim)
+
+# initial hand position and orientation tensors
+init_pos = torch.Tensor(init_pos_list).view(num_envs, 3).to(device)
+init_rot = torch.Tensor(init_rot_list).view(num_envs, 4).to(device)
+
+# hand orientation for grasping
+down_q = torch.stack(num_envs * [torch.tensor([1.0, 0.0, 0.0, 0.0])]).to(device).view((num_envs, 4))    # v=0,无旋转
+    # 绕x轴旋转180’
+
+# box corner coords, used to determine grasping yaw+
+box_half_size = 0.5 * box_size
+corner_coord = torch.Tensor([box_half_size, box_half_size, box_half_size])
+corners = torch.stack(num_envs * [corner_coord]).to(device)
+
+# downard axis
+down_dir = torch.Tensor([0, 0, -1]).to(device).view(1, 3)
+
+# get jacobian tensor
+# for fixed-base franka, tensor has shape (num envs, 10, 6, 9)
+# 10 = link (velocities) nums, 9 = dof nums, 6= linear + angular velocity
+# it seems as link velocity = (link num, dof num)*(dof velocity), Jacobian transform
+# if freed, base has 6 dofs, which is mobile, Jacobian matrix has (num_envs, 11, 6, 15)
+_jacobian = gym.acquire_jacobian_tensor(sim, "franka")
+jacobian = gymtorch.wrap_tensor(_jacobian)
+print(f"jacobian's shape = {jacobian.shape}")
+
+# jacobian entries corresponding to franka hand
+j_eef = jacobian[:, franka_hand_index - 1, :, :7]   # just consider transform of
+    # joints = hand from motion
+    # links = franka_hand
+
+# get mass matrix tensor, [num_envs, dof_num, dof_num]
+# Euler equation: N=CI\dot w +w\times CIw;      Force~Angular velocity
+_massmatrix = gym.acquire_mass_matrix_tensor(sim, "franka")
+mm = gymtorch.wrap_tensor(_massmatrix)
+mm = mm[:, :7, :7]          # only need elements corresponding to the franka arm
+
+# get rigid body state tensor
+_rb_states = gym.acquire_rigid_body_state_tensor(sim)
+rb_states = gymtorch.wrap_tensor(_rb_states)
+
+# print actor list
+actor_dict = {}
+for i in range(gym.get_actor_count(envs[0])):
+    actor_dict[i] = gym.get_actor_name(envs[0], i)
+print(f"actor dict = {actor_dict}")
+
+# get dof state tensor
+_dof_states = gym.acquire_dof_state_tensor(sim)
+# 查询dof names
+table_dof = gym.get_actor_dof_dict(envs[0], 0)
+box_dof = gym.get_actor_dof_dict(envs[0], 1)
+franka_dof = gym.get_actor_dof_dict(envs[0], 2)
+# print("table")
+# print(table_dof)
+# print("box")
+# print(box_dof)
+# but how many dofs are there?
+print(f"franka's dof_dict = {franka_dof}")
+# each dof has position and velocity variables
+print(f"franka's dof property = {gym.get_actor_dof_properties(envs[0], 2)}")        # 输出每个自由度的值
+# ( True, -2.8973,  2.8973, 1, 2.175, 87., 400., 40., 0., 0.)
+# hasLimits, lower, upper, driveMode, stiffness, damping, velocity, effort, friction, armature
+
+# 对所有env的dof一并操作
+# each dof has 2 components, position and velocity
+dof_states = gymtorch.wrap_tensor(_dof_states)
+dof_pos = dof_states[:, 0].view(num_envs, 9, 1)     # [256, 9, 1]
+dof_vel = dof_states[:, 1].view(num_envs, 9, 1)
+# Create a tensor noting whether the hand should return to the initial position
+hand_restart = torch.full([num_envs], False, dtype=torch.bool).to(device)
+
+# Set action tensors
+pos_action = torch.zeros_like(dof_pos).squeeze(-1)
+pos_action[:,7:9] = 0.04        # 初始张开
+effort_action = torch.zeros_like(pos_action)
+
+
+
 # control class
 # multi-stage control in nut-bolt
-class ScrewFSM:
+class GraspFSM:
 
-    def __init__(self, sim_dt, nut_height, bolt_height, screw_speed, screw_limit_angle, device, env_idx):
-        self._sim_dt = sim_dt
-        self._nut_height = nut_height
-        self._bolt_height = bolt_height
-        self._screw_speed = screw_speed
-        self._screw_limit_angle = screw_limit_angle
-        self.device = device
-        self.env_idx = env_idx
-
-        # states:
-        self._state = "go_above_nut"
-
-        # control / position constants:
-        self._above_offset = torch.tensor([0, 0, 0.08 + self._bolt_height], dtype=torch.float32, device=self.device)
-        self._grip_offset = torch.tensor([0, 0, 0.12 + self._nut_height], dtype=torch.float32, device=self.device)
-        self._lift_offset = torch.tensor([0, 0, 0.15 + self._bolt_height], dtype=torch.float32, device=self.device)
-        self._above_bolt_offset = torch.tensor([0, 0, self._bolt_height], dtype=torch.float32, device=self.device) + self._grip_offset
-        self._on_bolt_offset = torch.tensor([0, 0, 0.8 * self._bolt_height], dtype=torch.float32, device=self.device) + self._grip_offset
-        self._hand_down_quat = torch.tensor([1, 0, 0, 0], dtype=torch.float32, device=self.device)
-        grab_angle = torch.tensor([np.pi / 6.0], dtype=torch.float32, device=self.device)
-        grab_axis = torch.tensor([0, 0, 1], dtype=torch.float32, device=self.device)
-        grab_quat = quat_from_angle_axis(grab_angle, grab_axis).squeeze()
-        self._nut_grab_q = quat_mul(grab_quat, self._hand_down_quat)
-        self._screw_angle = torch.tensor([0.0], dtype=torch.float32, device=self.device)
-        self._screw_axis = torch.tensor([0, 0, 1], dtype=torch.float32, device=self.device)
-
-        self._dpose = torch.zeros(6, dtype=torch.float32, device=self.device)
-        self._gripper_separation = 0.0
-
-    def get_dp_from_target(self, target_pos, target_quat, hand_pose) -> float:
-        self._dpose[:3] = target_pos - hand_pose[:3]
-        self._dpose[3:] = orientation_error(target_quat, hand_pose[3:])
-        return torch.norm(self._dpose, p=2)
+    def __init__(self, num_envs):
+        self._num_envs = num_envs
+        self.grasp_offset = 0.11 if controller == "ik" else 0.10
+        # self._state = ["query_box"]*num_envs
+        self._state = torch.zeros(num_envs).to(device)
+        # 0: query_box
+        # 1: return_origin
 
     # returns
-    def update(self, nut_pose, bolt_pose, hand_pose, current_gripper_sep):
+    # 我认为的封装，就是把初始变量放在构造类中处理
+    def update(self, dof_pos, box_pos, hand_pos, init_pos):
+            #    nut_pose, bolt_pose, hand_pose, current_gripper_sep):
         newState = self._state
-        if self._state == "go_above_nut":
-            self._gripper_separation = 0.08
-            target_pos = nut_pose[:3] + self._above_offset
-            error = self.get_dp_from_target(target_pos, self._hand_down_quat, hand_pose)
-            if error < 2e-3:
-                newState = "prep_grip"
-        elif self._state == "prep_grip":
-            pass
-            self._gripper_separation = 0.08
-            target_pos = nut_pose[:3] + self._grip_offset
-            targetQ = quat_mul(nut_pose[3:], self._nut_grab_q)
-            error = self.get_dp_from_target(target_pos, targetQ, hand_pose)
-            if error < 2e-3:
-                newState = "grip"
-        elif self._state == "grip":
-            self._gripper_separation = 0.0
-            target_pos = nut_pose[:3] + self._grip_offset
-            targetQ = quat_mul(nut_pose[3:], self._nut_grab_q)
-            error = self.get_dp_from_target(target_pos, targetQ, hand_pose)
-            gripped = (current_gripper_sep < 0.035)
-            if error < 1e-2 and gripped:
-                newState = "lift"
-        elif self._state == "lift":
-            self._gripper_separation = 0.0
-            target_pos = nut_pose[:3]
-            target_pos[2] = bolt_pose[2] + 0.004
-            target_pos = target_pos + self._lift_offset
-            error = self.get_dp_from_target(target_pos, self._hand_down_quat, hand_pose)
-            if error < 2e-3:
-                newState = "go_above_bolt"
-        elif self._state == "go_above_bolt":
-            self._gripper_separation = 0.0
-            target_pos = bolt_pose[:3]
-            target_pos = target_pos + self._above_bolt_offset
-            error = self.get_dp_from_target(target_pos, self._hand_down_quat, hand_pose)
-            if error < 2e-3:
-                newState = "go_on_bolt"
-        elif self._state == "go_on_bolt":
-            self._gripper_separation = 0.0
-            target_pos = bolt_pose[:3]
-            target_pos[2] = bolt_pose[2]
-            target_pos = target_pos + self._on_bolt_offset
-            error = self.get_dp_from_target(target_pos, self._hand_down_quat, hand_pose)
-            if error < 2e-3:
-                newState = "loosen_grip"
-        elif self._state == "loosen_grip":
-            target_sep = 0.037
-            self._gripper_separation = target_sep
-            target_pos = bolt_pose[:3]
-            target_pos = target_pos + self._on_bolt_offset
-            error = self.get_dp_from_target(target_pos, self._hand_down_quat, hand_pose)
-            un_gripped = current_gripper_sep > target_sep * 0.98
-            if error < 2e-3 and un_gripped:
-                self._screw_angle[0] = 0.0
-                newState = "screw_motion"
-        elif self._state == "screw_motion":
-            target_sep = 0.037
-            self._gripper_separation = target_sep
-            target_pos = bolt_pose[:3]
-            target_pos[2] = nut_pose[2]
-            target_pos = target_pos + self._grip_offset
-            self._screw_angle[0] = self._screw_angle[0] - self._sim_dt * self._screw_speed
-            screw_quat = quat_from_angle_axis(self._screw_angle, self._screw_axis).squeeze()
-            self.get_dp_from_target(target_pos, quat_mul(screw_quat, self._hand_down_quat), hand_pose)
-            if self._screw_angle[0] < -self._screw_limit_angle:
-                newState = "ungrip_screw"
-        elif self._state == "ungrip_screw":
-            target_sep = 0.06
-            self._gripper_separation = target_sep
-            target_pos = bolt_pose[:3]
-            target_pos[2] = nut_pose[2]
-            target_pos = target_pos + self._grip_offset
-            screw_quat = quat_from_angle_axis(self._screw_angle, self._screw_axis).squeeze()
-            self.get_dp_from_target(target_pos, quat_mul(screw_quat, self._hand_down_quat), hand_pose)
-            un_gripped = current_gripper_sep > target_sep * 0.98
-            if un_gripped:
-                newState = "rotate_back"
-        elif self._state == "rotate_back":
-            target_sep = 0.06
-            self._gripper_separation = target_sep
-            target_pos = bolt_pose[:3]
-            target_pos[2] = nut_pose[2]
-            target_pos = target_pos + self._grip_offset
-            self._screw_angle[0] = self._screw_angle[0] + self._sim_dt * 2.0 * self._screw_speed
-            screw_quat = quat_from_angle_axis(self._screw_angle, self._screw_axis).squeeze()
-            self.get_dp_from_target(target_pos, quat_mul(screw_quat, self._hand_down_quat), hand_pose)
-            if self._screw_angle[0] > 0.99 * self._screw_limit_angle:
-                newState = "back_to_screw_grip"
-        elif self._state == "back_to_screw_grip":
-            target_sep = 0.037
-            self._gripper_separation = target_sep
-            target_pos = bolt_pose[:3]
-            target_pos[2] = nut_pose[2]
-            target_pos = target_pos + self._grip_offset
-            screw_quat = quat_from_angle_axis(self._screw_angle, self._screw_axis).squeeze()
-            error = self.get_dp_from_target(target_pos, quat_mul(screw_quat, self._hand_down_quat), hand_pose)
-            gripped = (current_gripper_sep < target_sep * 1.01)
-            if error < 2e-3 and gripped:
-                self._screw_angle[0] = self._screw_limit_angle
-                newState = "screw_motion"
 
-        if newState != self._state:
-            self._state = newState
-            print(f"Env {self.env_idx} going to state {newState}")
+        to_box = box_pos - hand_pos
+        box_dist = torch.norm(to_box, dim=-1).unsqueeze(-1)
+        gripper_sep = dof_pos[:, 7] + dof_pos[:, 8]
+        gripped = (gripper_sep < 0.045) & (box_dist < self.grasp_offset + 0.5 * box_size)    # 抓手和box足够近            
+        # print(f"gripped = {gripped}")
+        # newState = torch.where( (self._state == "query_box") & gripped, ["return_origin"]*num_envs, ["query_box"]*num_envs)
+        # newState[(self._state == "query_box") & gripped ] = "return_origin"
+        # newState = torch.where( (self._state == 0) & gripped, torch.ones(self._num_envs,1).to(device), torch.zeros(self._num_envs,1).to(device))
+        begin_return = ((self._state == 0) & gripped).squeeze(-1)
+        newState[begin_return] = 1     
+        # print(f"status1 = {newState}")
 
-    @property
-    def d_pose(self):
-        return self._dpose
+        to_init = init_pos - hand_pos
+        init_dist = torch.norm(to_init, dim=-1).unsqueeze(-1)
+        # return_to_start = (init_dist < 0.02)
+        begin_query = ((init_dist < 0.02) & (self._state == 1)).squeeze(-1)
+        # newState = torch.where( (self._state == "return_origin") & return_to_start, ["query_box"]*num_envs, ["return_origin"]*num_envs)
+        # newState[(self._state == "return_origin") & return_to_start] = "query_box"
+        # newState = torch.where( (self._state == 1) & return_to_start, torch.zeros(self._num_envs,1).to(device), torch.ones(self._num_envs,1).to(device))
+        newState[begin_query] = 0
+        # print(f"status2 = {newState}")
+        self._state = newState                
+        # if newState != self._state:
+        #     self._state = newState
+        #     print(f"Env {self.env_idx} going to state {newState}")
 
-    @property
-    def gripper_separation(self):
-        return self._gripper_separation
+
+
+grasp_offset = 0.11 if controller == "ik" else 0.10
+grasp_agent = GraspFSM(num_envs)
+
+
+# simulation loop
+while not gym.query_viewer_has_closed(viewer):
+
+    # step the physics
+    gym.simulate(sim)
+    gym.fetch_results(sim, True)
+
+    # refresh tensors
+    gym.refresh_rigid_body_state_tensor(sim)
+    gym.refresh_dof_state_tensor(sim)
+    gym.refresh_jacobian_tensors(sim)
+    gym.refresh_mass_matrix_tensors(sim)
+
+    # acquire box and hand positions
+    box_pos = rb_states[box_idxs, :3]
+    box_rot = rb_states[box_idxs, 3:7]      # rot = rotation
+
+    hand_pos = rb_states[hand_idxs, :3]
+    hand_rot = rb_states[hand_idxs, 3:7]
+    hand_vel = rb_states[hand_idxs, 7:]     # rigid body states表示asset各个link的位姿速度；
+                                            # root body states表示asset原点的位姿速度
+
+    # if status = "query_box"    
+    query_set = (grasp_agent._state == "query_box")
+
+    # hand control
+    to_box = box_pos - hand_pos
+    box_dist = torch.norm(to_box, dim=-1).unsqueeze(-1)
+    box_dir = to_box / box_dist
+    box_dot = box_dir @ down_dir.view(3, 1)     # 手与box的方向是否逼近竖直向下
+
+    grasp_agent.update(dof_pos, box_pos, hand_pos, init_pos)
+    print(f"sum of status = {grasp_agent._state.sum()}")
+
+    yaw_q = cube_grasping_yaw(box_rot, corners)     # corners=[z/2, z/2, z/2]的quaterion
+    box_yaw_dir = quat_axis(yaw_q, 0)           # 将[1,0,0]旋转yaw_q的方向,得到box坐标系下的yaw轴方向向量
+    hand_yaw_dir = quat_axis(hand_rot, 0)       # 将[1,0,0]旋转手的朝向，得到hand坐标系下的yaw轴方向向量
+    yaw_dot = torch.bmm(box_yaw_dir.view(num_envs, 1, 3), hand_yaw_dir.view(num_envs, 3, 1)).squeeze(-1)
+
+    above_box = ((box_dot >= 0.99) & (yaw_dot >= 0.95) & (box_dist < grasp_offset * 3)).squeeze(-1)
+        #   手在box正上方       手的朝向和抓取需要的朝向一致    手和box的距离足够近
+    grasp_pos = box_pos.clone()
+    grasp_pos[:, 2] = torch.where(above_box, box_pos[:, 2] + grasp_offset, box_pos[:, 2] + grasp_offset * 2.5)    
+
+    grasp_rot = quat_mul(down_q, quat_conjugate(yaw_q))
+
+    goal_pos = torch.where(grasp_agent._state == 0, grasp_pos, init_pos)
+    goal_rot = torch.where(grasp_agent._state == 0, grasp_rot, init_rot)
+
+    pos_err = goal_pos - hand_pos
+    orn_err = orientation_error(goal_rot, hand_rot)
+    dpose = torch.cat([pos_err, orn_err], -1).unsqueeze(-1)
+
+    if controller == "ik":
+        pos_action[:, :7] = dof_pos.squeeze(-1)[:, :7] + control_ik(dpose)
+    # else:       # osc
+        effort_action[:, :7] = control_osc(dpose)
+
+    # finger control
+    # 1: when to grasp    
+
+    # to_box = box_pos - hand_pos
+    # box_dist = torch.norm(to_box, dim=-1).unsqueeze(-1)
+    # gripper_sep = dof_pos[:, 7] + dof_pos[:, 8]
+    # gripped = (gripper_sep < 0.045) & (box_dist < grasp_offset + 0.5 * box_size)    # 抓手和box足够近            
+
+    # if status = query and distance < grasp_offset
+    # print(f"box_list.shape = {box_dist.shape}")
+    # print(f"state.shape = {grasp_agent._state.shape}")
+    # mm = (box_dist < grasp_offset + 0.02)
+    # nn = (grasp_agent._state == 0)
+    # print(mm.shape, nn.shape)
+    tighten = ((box_dist < grasp_offset + 0.02).squeeze(-1)) & ((grasp_agent._state == 0))
+    # print(f"tighten.shape = {tighten.shape}")
+    # print(f"pos_action.shape = {pos_action.shape}")
+
+    # torch赋值都是按最后一维赋值的
+    pos_action[ tighten , 7:9] = torch.tensor([0.0, 0.0]).to(device)
+    # pos_action[ tighten , 7:9] = torch.tensor([[0.04, 0.04]]*sum(tighten)).to(device)
+    # pos_action[:, 7:9] = torch.where(tighten & grasp_agent._state =="query_box", torch.Tensor([[0., 0.]] * num_envs).to(device), torch.Tensor([[0.04, 0.04]] * num_envs).to(device))
+
+    # 2: when to loose
+    # if status = return and height >0.6
+    loosen = ((hand_pos[:, 2] > 0.6).squeeze(-1)) & ((grasp_agent._state == 1))
+    pos_action[ loosen, 7:9] = torch.tensor([0.04, 0.04]).to(device)
     
+    print(f"finger pose = {dof_pos.squeeze(-1)[:, 7:9]}")
 
+    # Deploy actions
+    gym.set_dof_position_target_tensor(sim, gymtorch.unwrap_tensor(pos_action))
+    gym.set_dof_actuation_force_tensor(sim, gymtorch.unwrap_tensor(effort_action))
 
+    # update viewer
+    gym.step_graphics(sim)
+    gym.draw_viewer(viewer, sim, False)
+    gym.sync_frame_time(sim)
 
-
-
+# cleanup
+gym.destroy_viewer(viewer)
+gym.destroy_sim(sim)
