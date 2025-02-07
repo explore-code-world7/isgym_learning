@@ -228,6 +228,10 @@ plane_params = gymapi.PlaneParams()
 plane_params.normal = gymapi.Vec3(0, 0, 1)
 gym.add_ground(sim, plane_params)
 
+# add camera binded to env
+cams =  []
+cam_tensors = []
+
 for i in range(num_envs):
     # create env
     env = gym.create_env(sim, env_lower, env_upper, num_per_row)
@@ -237,6 +241,7 @@ for i in range(num_envs):
     table_handle = gym.create_actor(env, table_asset, table_pose, "table", i, 0)
 
     # add box
+    # x,y,z轴分别是什么?
     box_pose.p.x = table_pose.p.x + np.random.uniform(-0.2, 0.1)
     box_pose.p.y = table_pose.p.y + np.random.uniform(-0.3, 0.3)
     box_pose.p.z = table_dims.z + 0.5 * box_size
@@ -265,17 +270,32 @@ for i in range(num_envs):
     hand_handle = gym.find_actor_rigid_body_handle(env, franka_handle, "panda_hand")
     hand_pose = gym.get_rigid_transform(env, hand_handle)
     init_pos_list.append([hand_pose.p.x, hand_pose.p.y, hand_pose.p.z])
-    print(f"hand pose ={hand_pose.p.x, hand_pose.p.y, hand_pose.p.z}")
+    # print(f"hand pose ={hand_pose.p.x, hand_pose.p.y, hand_pose.p.z}")
     init_rot_list.append([hand_pose.r.x, hand_pose.r.y, hand_pose.r.z, hand_pose.r.w])
 
     # get global index of hand in rigid body state tensor
     hand_idx = gym.find_actor_rigid_body_index(env, franka_handle, "panda_hand", gymapi.DOMAIN_SIM)
     hand_idxs.append(hand_idx)
 
+    # add camera
+    cam_props = gymapi.CameraProperties()
+    cam_props.width = 128
+    cam_props.height = 128
+    cam_props.enable_tensors = True     # direct access of tensors without need to copy from GPU to CPU
+    cam_handle = gym.create_camera_sensor(env, cam_props)
+    cams.append(cam_handle)
+
+    gym.set_camera_location(cam_handle, env, gymapi.Vec3(0, -0.1, 1.0), gymapi.Vec3(0, 0, 0))        # 设置在指定位置
+    cam_tensor = gym.get_camera_image_gpu_tensor(sim, env, cam_handle, gymapi.IMAGE_COLOR)
+    torch_cam_tensor = gymtorch.wrap_tensor(cam_tensor)
+    cam_tensors.append(torch_cam_tensor)
+
+
 # point camera at middle env
 cam_pos = gymapi.Vec3(4, 3, 2)
 cam_target = gymapi.Vec3(-4, -3, 0)
 middle_env = envs[num_envs // 2 + num_per_row // 2]
+    # camera也分 viewer_camera & (env) camera
 gym.viewer_camera_look_at(viewer, middle_env, cam_pos, cam_target)
 
 # ==== prepare tensors =====
@@ -386,13 +406,15 @@ class GraspFSM:
         # newState = torch.where( (self._state == "query_box") & gripped, ["return_origin"]*num_envs, ["query_box"]*num_envs)
         # newState[(self._state == "query_box") & gripped ] = "return_origin"
         # newState = torch.where( (self._state == 0) & gripped, torch.ones(self._num_envs,1).to(device), torch.zeros(self._num_envs,1).to(device))
-        begin_return = ((self._state == 0) & gripped).squeeze(-1)
+        begin_return = ((self._state == 0) & gripped.squeeze(-1))   # gripped:[256,1],  begin_return: [256]
         newState[begin_return] = 1     
         # print(f"status1 = {newState}")
 
-        to_init = init_pos - hand_pos
-        init_dist = torch.norm(to_init, dim=-1).unsqueeze(-1)
+        to_init = init_pos - hand_pos       # [256,3]
+        # print(f"to_init.shape = {to_init.shape}")
+        init_dist = torch.norm(to_init, dim=-1).squeeze(-1)     # take norm on dim=-1, get [256,1]
         # return_to_start = (init_dist < 0.02)
+        # print(init_dist.shape)
         begin_query = ((init_dist < 0.02) & (self._state == 1)).squeeze(-1)
         # newState = torch.where( (self._state == "return_origin") & return_to_start, ["query_box"]*num_envs, ["return_origin"]*num_envs)
         # newState[(self._state == "return_origin") & return_to_start] = "query_box"
@@ -408,6 +430,13 @@ class GraspFSM:
 
 grasp_offset = 0.11 if controller == "ik" else 0.10
 grasp_agent = GraspFSM(num_envs)
+
+import os, imageio, shutil
+img_dir = "franka_img"
+if os.path.exists(img_dir):
+    shutil.rmtree(img_dir)
+os.mkdir(img_dir)
+
 
 
 # simulation loop
@@ -456,8 +485,10 @@ while not gym.query_viewer_has_closed(viewer):
 
     grasp_rot = quat_mul(down_q, quat_conjugate(yaw_q))
 
-    goal_pos = torch.where(grasp_agent._state == 0, grasp_pos, init_pos)
-    goal_rot = torch.where(grasp_agent._state == 0, grasp_rot, init_rot)
+    tmp_pos = torch.stack([grasp_agent._state]*3, dim=1)        # = (dim=-1), dim=0表示[3,256]
+    goal_pos = torch.where(tmp_pos == 0, grasp_pos, init_pos)
+    tmp_rot = torch.stack([grasp_agent._state]*4, dim=1)        # = (dim=-1), dim=0表示[3,256]
+    goal_rot = torch.where(tmp_rot == 0, grasp_rot, init_rot)
 
     pos_err = goal_pos - hand_pos
     orn_err = orientation_error(goal_rot, hand_rot)
@@ -496,7 +527,7 @@ while not gym.query_viewer_has_closed(viewer):
     loosen = ((hand_pos[:, 2] > 0.6).squeeze(-1)) & ((grasp_agent._state == 1))
     pos_action[ loosen, 7:9] = torch.tensor([0.04, 0.04]).to(device)
     
-    print(f"finger pose = {dof_pos.squeeze(-1)[:, 7:9]}")
+    # print(f"finger pose = {dof_pos.squeeze(-1)[:, 7:9]}")
 
     # Deploy actions
     gym.set_dof_position_target_tensor(sim, gymtorch.unwrap_tensor(pos_action))
@@ -504,6 +535,19 @@ while not gym.query_viewer_has_closed(viewer):
 
     # update viewer
     gym.step_graphics(sim)
+    
+    gym.render_all_camera_sensors(sim)
+    gym.start_access_image_tensors(sim)
+        
+    frame_no = gym.get_frame_count(sim)
+    for i in range(num_envs):
+        # write tensor to image
+        fname = os.path.join(img_dir, "cam-%04d-%04d.png" % (frame_no, i))
+        cam_img = cam_tensors[i].cpu().numpy()
+        imageio.imwrite(fname, cam_img)    
+
+    gym.end_access_image_tensors(sim)
+
     gym.draw_viewer(viewer, sim, False)
     gym.sync_frame_time(sim)
 
