@@ -142,6 +142,7 @@ if viewer is None:
 asset_root = "../../assets"
 
 # create table asset
+# table box的尺寸
 table_dims = gymapi.Vec3(0.6, 1.0, 0.4)
 asset_options = gymapi.AssetOptions()
 asset_options.fix_base_link = True
@@ -185,9 +186,9 @@ franka_dof_props["damping"][7:].fill(40.0)
 # default dof states and position targets
 franka_num_dofs = gym.get_asset_dof_count(franka_asset)
 default_dof_pos = np.zeros(franka_num_dofs, dtype=np.float32)
-default_dof_pos[:7] = franka_mids[:7]
+default_dof_pos[:7] = franka_mids[:7]   # 关节默认位置设置为中间值
 # grippers open
-default_dof_pos[7:] = franka_upper_limits[7:]
+default_dof_pos[7:] = franka_upper_limits[7:]   # gripper = [0.04, 0.04]，位置值=满开
 
 default_dof_state = np.zeros(franka_num_dofs, gymapi.DofState.dtype)
 default_dof_state["pos"] = default_dof_pos
@@ -209,11 +210,11 @@ env_lower = gymapi.Vec3(-spacing, -spacing, 0.0)
 env_upper = gymapi.Vec3(spacing, spacing, spacing)
 print("Creating %d environments" % num_envs)
 
-franka_pose = gymapi.Transform()
+franka_pose = gymapi.Transform()        # 有franka_pose.p, franka_pose.r = [0,0,0,1]
 franka_pose.p = gymapi.Vec3(0, 0, 0)
 
 table_pose = gymapi.Transform()
-table_pose.p = gymapi.Vec3(0.5, 0.0, 0.5 * table_dims.z)
+table_pose.p = gymapi.Vec3(0.5, 0.0, 0.5 * table_dims.z)    # 
 
 box_pose = gymapi.Transform()
 
@@ -285,7 +286,9 @@ for i in range(num_envs):
     cam_handle = gym.create_camera_sensor(env, cam_props)
     cams.append(cam_handle)
 
-    gym.set_camera_location(cam_handle, env, gymapi.Vec3(0, -0.1, 1.0), gymapi.Vec3(0, 0, 0))        # 设置在指定位置
+    target_pos = gymapi.Vec3(table_pose.p.x, table_pose.p.y, table_dims.z)
+    camera_pos = gymapi.Vec3(target_pos.x+0.01, target_pos.y, target_pos.z+0.4)
+    gym.set_camera_location(cam_handle, env, camera_pos, target_pos)        # 设置在指定位置
     cam_tensor = gym.get_camera_image_gpu_tensor(sim, env, cam_handle, gymapi.IMAGE_COLOR)
     torch_cam_tensor = gymtorch.wrap_tensor(cam_tensor)
     cam_tensors.append(torch_cam_tensor)
