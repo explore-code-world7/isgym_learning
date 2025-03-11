@@ -31,6 +31,7 @@ asset_descriptors = [
     AssetDesc("urdf/kuka_allegro_description/kuka_allegro.urdf", False),
     AssetDesc("mjcf/open_ai_assets/hand/shadow_hand.xml", False),
     AssetDesc("urdf/objects/cube_multicolor.urdf", True),
+    AssetDesc("urdf/g1_description/g1_12dof.urdf", False),
 ]
 
 args = gymutil.parse_arguments(

@@ -98,7 +98,8 @@ heightfield = np.zeros((num_terains*num_rows, num_cols), dtype=np.int16)
 
 def new_sub_terrain(): return SubTerrain(width=num_rows, length=num_cols, vertical_scale=vertical_scale, horizontal_scale=horizontal_scale)
 
-
+# heightfield: f(x,y)->h is sole and full map; is for easier convert into meshes;
+# heightfield.shape = (8*num_rows)*(num_cols)
 heightfield[0:num_rows, :] = random_uniform_terrain(new_sub_terrain(), min_height=-0.2, max_height=0.2, step=0.2, downsampled_scale=0.5).height_field_raw
 heightfield[num_rows:2*num_rows, :] = sloped_terrain(new_sub_terrain(), slope=-0.5).height_field_raw
 heightfield[2*num_rows:3*num_rows, :] = pyramid_sloped_terrain(new_sub_terrain(), slope=-0.5).height_field_raw
@@ -111,11 +112,15 @@ heightfield[7*num_rows:8*num_rows, :] = stepping_stones_terrain(new_sub_terrain(
 
 # add the terrain as a triangle mesh
 vertices, triangles = convert_heightfield_to_trimesh(heightfield, horizontal_scale=horizontal_scale, vertical_scale=vertical_scale, slope_threshold=1.5)
+print(f"shape = {vertices.shape}")
+print(f"vertices = {vertices}\n")
+print(f"triangles = {triangles}\n")
 tm_params = gymapi.TriangleMeshParams()
 tm_params.nb_vertices = vertices.shape[0]
 tm_params.nb_triangles = triangles.shape[0]
 tm_params.transform.p.x = -1.
 tm_params.transform.p.y = -1.
+tm_params.restitution = 10
 gym.add_triangle_mesh(sim, vertices.flatten(), triangles.flatten(), tm_params)
 
 # create viewer

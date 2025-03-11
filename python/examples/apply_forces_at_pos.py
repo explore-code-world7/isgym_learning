@@ -105,7 +105,7 @@ for i in range(num_envs):
     ahandle = gym.create_actor(env, asset, pose, "actor", i, 1)
     # print(f"ahandle = {ahandle}")
     actor_state = gym.get_actor_rigid_body_states(env, ahandle, gymapi.STATE_ALL)
-    # print(f"type of actor_state = {type(actor_state)}")
+    print(f"actor_state = {actor_state}")
 
     # print("()"*100)
     # print(f"env {i},\n actor.pos.p = {actor_state['pose']['p']}\n actor.pos.r={actor_state['pose']['r']}")
@@ -196,12 +196,14 @@ while not gym.query_viewer_has_closed(viewer):
         # for i in range(num_envs):
         for i in range(gym.get_env_count(sim)):
             env = gym.get_env(sim, i)
+            print(f"restore state = {restore_list[i]},{type(restore_list[i])}")
+
             gym.set_actor_rigid_body_states(env, handles[i], restore_list[i], gymapi.STATE_ALL)
             gym.set_actor_rigid_body_states(envs[i], handles[i], restore_list[i], gymapi.STATE_ALL)
             gym.set_actor_dof_states(env, handles[i], dof_states[i], gymapi.STATE_ALL)
-        gym.set_actor_rigid_body_states(env, handles[1], restore_list[1], gymapi.STATE_ALL)
-        gym.set_actor_rigid_body_states(env, handles[2], restore_list[2], gymapi.STATE_ALL)
-        gym.set_actor_rigid_body_states(env, handles[3], restore_list[3], gymapi.STATE_ALL)
+        # gym.set_actor_rigid_body_states(env, handles[1], restore_list[1], gymapi.STATE_ALL)
+        # gym.set_actor_rigid_body_states(env, handles[2], restore_list[2], gymapi.STATE_ALL)
+        # gym.set_actor_rigid_body_states(env, handles[3], restore_list[3], gymapi.STATE_ALL)
 
     # actor_0_state = gym.get_actor_rigid_body_states(env, handles[0], gymapi.STATE_ALL)
     # [Error] [carb.gym.plugin] Function GymGetActorRigidBodyStates cannot be used with the GPU pipeline after simulation starts.  Please use the tensor API if possible.  See docs/programming/tensors.html for more info.

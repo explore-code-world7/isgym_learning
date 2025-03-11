@@ -8,9 +8,22 @@ from isaacgym.torch_utils import *
 import math
 import numpy as np
 import torch
+from torch.utils import data
 import random
 import time
+from PIL import Image
+import os, imageio, shutil
+import matplotlib.pyplot as plt 
+from skimage.feature import peak_local_max
 
+
+# import gc party
+
+from inference.post_process import post_process_output
+from utils.dataset_processing import grasp
+from usage.rgbd_dataset import Grasp_Rgbd_TestSet
+from utils.dataset_processing.grasp import Grasp
+from inference.models.grconvnet3 import GenerativeResnet
 
 # 这是代表什么意思
 def quat_axis(q, axis=0):
@@ -143,7 +156,9 @@ asset_root = "../../assets"
 
 # create table asset
 # table box的尺寸
-table_dims = gymapi.Vec3(0.6, 1.0, 0.4)
+table_dims = gymapi.Vec3(1.0, 1.0, 0.4)
+# 调成[1.0, 1.0, 0.4]，即使increase spacing也没用，可能是超出franka的移动范围，franka被卡住了
+# 是franka=[0,0,0], tables[0.5, 0, 0.5*height]
 asset_options = gymapi.AssetOptions()
 asset_options.fix_base_link = True
 table_asset = gym.create_box(sim, table_dims.x, table_dims.y, table_dims.z, asset_options)
@@ -211,7 +226,7 @@ env_upper = gymapi.Vec3(spacing, spacing, spacing)
 print("Creating %d environments" % num_envs)
 
 franka_pose = gymapi.Transform()        # 有franka_pose.p, franka_pose.r = [0,0,0,1]
-franka_pose.p = gymapi.Vec3(0, 0, 0)
+franka_pose.p = gymapi.Vec3( -0.1, 0, 0)
 
 table_pose = gymapi.Transform()
 table_pose.p = gymapi.Vec3(0.5, 0.0, 0.5 * table_dims.z)    # 
@@ -232,6 +247,8 @@ gym.add_ground(sim, plane_params)
 # add camera binded to env
 cams =  []
 cam_tensors = []
+depth_tensors = []
+
 
 for i in range(num_envs):
     # create env
@@ -293,6 +310,9 @@ for i in range(num_envs):
     torch_cam_tensor = gymtorch.wrap_tensor(cam_tensor)
     cam_tensors.append(torch_cam_tensor)
 
+    depth_tensor = gym.get_camera_image_gpu_tensor(sim, env, cam_handle, gymapi.IMAGE_DEPTH)
+    torch_depth_tensor = gymtorch.wrap_tensor(depth_tensor)
+    depth_tensors.append(torch_depth_tensor)
 
 # point camera at middle env
 cam_pos = gymapi.Vec3(4, 3, 2)
@@ -428,18 +448,18 @@ class GraspFSM:
         # if newState != self._state:
         #     self._state = newState
         #     print(f"Env {self.env_idx} going to state {newState}")
-
+        
 
 
 grasp_offset = 0.11 if controller == "ik" else 0.10
 grasp_agent = GraspFSM(num_envs)
 
-import os, imageio, shutil
+
+# create camera folder
 img_dir = "franka_img"
 if os.path.exists(img_dir):
     shutil.rmtree(img_dir)
 os.mkdir(img_dir)
-
 
 
 # simulation loop
@@ -473,7 +493,7 @@ while not gym.query_viewer_has_closed(viewer):
     box_dir = to_box / box_dist
     box_dot = box_dir @ down_dir.view(3, 1)     # 手与box的方向是否逼近竖直向下
 
-    grasp_agent.update(dof_pos, box_pos, hand_pos, init_pos)
+    grasp_agent.update(dof_pos, box_pos, hand_pos, init_pos)    
     print(f"sum of status = {grasp_agent._state.sum()}")
 
     yaw_q = cube_grasping_yaw(box_rot, corners)     # corners=[z/2, z/2, z/2]的quaterion
@@ -504,34 +524,16 @@ while not gym.query_viewer_has_closed(viewer):
 
     # finger control
     # 1: when to grasp    
-
-    # to_box = box_pos - hand_pos
-    # box_dist = torch.norm(to_box, dim=-1).unsqueeze(-1)
-    # gripper_sep = dof_pos[:, 7] + dof_pos[:, 8]
-    # gripped = (gripper_sep < 0.045) & (box_dist < grasp_offset + 0.5 * box_size)    # 抓手和box足够近            
-
-    # if status = query and distance < grasp_offset
-    # print(f"box_list.shape = {box_dist.shape}")
-    # print(f"state.shape = {grasp_agent._state.shape}")
-    # mm = (box_dist < grasp_offset + 0.02)
-    # nn = (grasp_agent._state == 0)
-    # print(mm.shape, nn.shape)
-    tighten = ((box_dist < grasp_offset + 0.02).squeeze(-1)) & ((grasp_agent._state == 0))
-    # print(f"tighten.shape = {tighten.shape}")
-    # print(f"pos_action.shape = {pos_action.shape}")
+    tighten = ((box_dist < grasp_offset + 0.02).squeeze(-1)) & ((grasp_agent._state == 0))  # [256, 1]
 
     # torch赋值都是按最后一维赋值的
     pos_action[ tighten , 7:9] = torch.tensor([0.0, 0.0]).to(device)
-    # pos_action[ tighten , 7:9] = torch.tensor([[0.04, 0.04]]*sum(tighten)).to(device)
-    # pos_action[:, 7:9] = torch.where(tighten & grasp_agent._state =="query_box", torch.Tensor([[0., 0.]] * num_envs).to(device), torch.Tensor([[0.04, 0.04]] * num_envs).to(device))
 
     # 2: when to loose
     # if status = return and height >0.6
     loosen = ((hand_pos[:, 2] > 0.6).squeeze(-1)) & ((grasp_agent._state == 1))
     pos_action[ loosen, 7:9] = torch.tensor([0.04, 0.04]).to(device)
     
-    # print(f"finger pose = {dof_pos.squeeze(-1)[:, 7:9]}")
-
     # Deploy actions
     gym.set_dof_position_target_tensor(sim, gymtorch.unwrap_tensor(pos_action))
     gym.set_dof_actuation_force_tensor(sim, gymtorch.unwrap_tensor(effort_action))
@@ -547,7 +549,11 @@ while not gym.query_viewer_has_closed(viewer):
         # write tensor to image
         fname = os.path.join(img_dir, "cam-%04d-%04d.png" % (frame_no, i))
         cam_img = cam_tensors[i].cpu().numpy()
-        imageio.imwrite(fname, cam_img)    
+        imageio.imwrite(fname, cam_img)
+
+        cam_img = cam_tensors[i]
+        depth_img = depth_tensors[i]
+        
 
     gym.end_access_image_tensors(sim)
 

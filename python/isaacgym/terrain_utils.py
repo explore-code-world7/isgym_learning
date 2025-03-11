@@ -307,11 +307,14 @@ def convert_heightfield_to_trimesh(height_field_raw, horizontal_scale, vertical_
     hf = height_field_raw
     num_rows = hf.shape[0]
     num_cols = hf.shape[1]
+    # print(f"num_rows = {num_rows}, num_cols = {num_cols}")
 
-    y = np.linspace(0, (num_cols-1)*horizontal_scale, num_cols)
+    # 构建[row, col]的点的2D坐标
+    y = np.linspace(0, (num_cols-1)*horizontal_scale, num_cols)     # (start, end, ele_num)
     x = np.linspace(0, (num_rows-1)*horizontal_scale, num_rows)
     yy, xx = np.meshgrid(y, x)
 
+    # 按照slope,更改[row,col]处的x,y坐标，维持高度不便
     if slope_threshold is not None:
 
         slope_threshold *= horizontal_scale / vertical_scale
@@ -332,6 +335,8 @@ def convert_heightfield_to_trimesh(height_field_raw, horizontal_scale, vertical_
     vertices[:, 0] = xx.flatten()
     vertices[:, 1] = yy.flatten()
     vertices[:, 2] = hf.flatten() * vertical_scale
+
+    # 拓展vertices对正方形块，选取两个triangles
     triangles = -np.ones((2*(num_rows-1)*(num_cols-1), 3), dtype=np.uint32)
     for i in range(num_rows - 1):
         ind0 = np.arange(0, num_cols-1) + i*num_cols
