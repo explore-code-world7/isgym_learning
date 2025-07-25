@@ -442,6 +442,11 @@ cam_target = gymapi.Vec3(-1, 0, 0.5)
 middle_env = envs[0]
 gym.viewer_camera_look_at(viewer, middle_env, cam_pos, cam_target)
 
+# # refresh tensors
+# gym.refresh_rigid_body_state_tensor(sim)
+# gym.refresh_dof_state_tensor(sim)
+# gym.refresh_jacobian_tensors(sim)
+
 # ==== prepare tensors =====
 # from now on, we will use the tensor API that can run on CPU or GPU
 gym.prepare_sim(sim)

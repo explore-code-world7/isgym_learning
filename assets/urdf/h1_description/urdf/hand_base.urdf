@@ -1,0 +1,38 @@
+<?xml version="1.0"?>
+<robot name="hand_base">  
+    <link name="L_hand_base_link">
+        <inertial>
+        <origin
+            xyz="-0.002551 -0.066047 -0.0019357"
+            rpy="0 0 0" />
+        <mass
+            value="0.14143" />
+        <inertia
+            ixx="0.0001234"
+            ixy="2.1995E-06"
+            ixz="-1.7694E-06"
+            iyy="8.3835E-05"
+            iyz="1.5968E-06"
+            izz="7.7231E-05" />
+        </inertial>
+        <visual>
+        <origin
+            xyz="0 0 0"
+            rpy="0 0 0" />
+        <geometry>
+            <mesh filename="../meshes/L_hand_base_link.dae"/>
+        </geometry>
+        <material name="white">
+            <color rgba="1 1 1 1" />
+        </material>
+        </visual>
+        <collision>
+        <origin
+            xyz="0 0 0"
+            rpy="0 0 0" />
+        <geometry>
+            <mesh filename="../meshes/L_hand_base_link.STL" />
+        </geometry>
+        </collision>
+    </link>
+</robot>

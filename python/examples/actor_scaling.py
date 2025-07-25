@@ -15,7 +15,9 @@ Actor Scaling
 import math
 import numpy as np
 from isaacgym import gymapi, gymutil
-
+import pdb
+from isaacgym import gymtorch
+import torch
 
 class AssetDesc:
     def __init__(self, file_name, flip_visual_attachments=False):
@@ -24,14 +26,23 @@ class AssetDesc:
 
 
 asset_descriptors = [
-    AssetDesc("urdf/sektion_cabinet_model/urdf/sektion_cabinet.urdf", False),
-    AssetDesc("urdf/franka_description/robots/franka_panda.urdf", True),
-    AssetDesc("urdf/kinova_description/urdf/kinova.urdf", False),
-    AssetDesc("urdf/anymal_b_simple_description/urdf/anymal.urdf", True),
-    AssetDesc("urdf/kuka_allegro_description/kuka_allegro.urdf", False),
-    AssetDesc("mjcf/open_ai_assets/hand/shadow_hand.xml", False),
-    AssetDesc("urdf/objects/cube_multicolor.urdf", True),
-    AssetDesc("urdf/g1_description/g1_12dof.urdf", False),
+    # AssetDesc("urdf/sektion_cabinet_model/urdf/sektion_cabinet.urdf", False),
+    # AssetDesc("urdf/franka_description/robots/franka_panda.urdf", True),
+    # AssetDesc("urdf/kinova_description/urdf/kinova.urdf", False),
+    # AssetDesc("urdf/anymal_b_simple_description/urdf/anymal.urdf", True),
+    # AssetDesc("urdf/kuka_allegro_description/kuka_allegro.urdf", False),
+    # AssetDesc("mjcf/open_ai_assets/hand/shadow_hand.xml", False),
+    # AssetDesc("urdf/objects/cube_multicolor.urdf", True),
+    # AssetDesc("urdf/g1_description/g1_12dof.urdf", False),
+    # AssetDesc("urdf/h1_description/urdf/h1.urdf", True),
+    # AssetDesc("urdf/h1_2_description/h1_2.urdf", False),
+    # AssetDesc("urdf/h1_2_description/h1_2_handless.urdf", False),
+    # AssetDesc("urdf/h1_description/urdf/thumb_proximal.urdf", True),
+    # AssetDesc("urdf/h1_description/urdf/h1_with_thumb.urdf", True),
+    AssetDesc("urdf/h1_description/urdf/h1_with_hand_pruned.urdf", True),
+    # AssetDesc("urdf/h1_description/urdf/hand.urdf", True),
+    # AssetDesc("urdf/h1_description/urdf/hand_base.urdf", True),
+    # AssetDesc("urdf/h1_description/urdf/h1_with_hand_wrist.urdf", True),
 ]
 
 args = gymutil.parse_arguments(
@@ -86,9 +97,24 @@ for asset_desc in asset_descriptors:
     asset_options.fix_base_link = True
     asset_options.flip_visual_attachments = asset_desc.flip_visual_attachments
     asset_options.use_mesh_materials = True
+    asset_options.replace_cylinder_with_capsule = True
 
     print("Loading asset '%s' from '%s'" % (asset_file, asset_root))
     assets.append(gym.load_asset(sim, asset_root, asset_file, asset_options))
+
+dof_dict = gym.get_asset_dof_dict(assets[0])
+elbow_names = ["left_elbow_joint", "right_elbow_joint"]
+elbow_indexes = [dof_dict[elbow_name] for elbow_name in elbow_names]
+
+rigid_body_dict = gym.get_asset_rigid_body_dict(assets[0])
+# elbow_Still=1.30
+# forward_wave = -1.25
+# backward_wave = 2.61
+elbow_target = 1.30
+ankle_names = ["left_ankle_link", "right_ankle_link"]
+elbow_links = ["left_elbow_link", "right_elbow_link"]
+ankle_indexes = [rigid_body_dict[ankle_name] for ankle_name in ankle_names]
+elbow_link_indexes = [rigid_body_dict[ankle_name] for ankle_name in elbow_links]
 
 # set up the env grid
 spacing = 1
@@ -96,8 +122,8 @@ env_lower = gymapi.Vec3(-spacing, 0.0, -spacing)
 env_upper = gymapi.Vec3(spacing, spacing, spacing)
 
 # position the camera
-cam_pos = gymapi.Vec3(17.2, 2.0, 16)
-cam_target = gymapi.Vec3(5, -2.5, 13)
+cam_pos = gymapi.Vec3(5.0, 2.51, 0)
+cam_target = gymapi.Vec3(3.0, 2.5, 1)
 gym.viewer_camera_look_at(viewer, None, cam_pos, cam_target)
 
 # cache useful handles
@@ -119,18 +145,38 @@ for i, asset in enumerate(assets):
 
         # add actor
         pose = gymapi.Transform()
-        pose.p = gymapi.Vec3(0.0, 2, 0.0)
+        pose.p = gymapi.Vec3(0.0, 3, 0.0)
         pose.r = gymapi.Quat(-0.707107, 0.0, 0.0, 0.707107)
 
         # create actor
-        actor_handle = gym.create_actor(env, asset, pose, "actor", i, 1)
+        actor_handle = gym.create_actor(env, asset, pose, "actor", i, 0)
         actor_handles.append(actor_handle)
 
         gym.set_actor_scale(env, actor_handle, scale)
+        gym.set_rigid_body_color(env, actor_handle, elbow_link_indexes[0], gymapi.MESH_VISUAL_AND_COLLISION, gymapi.Vec3(1.0, 1.0, 1.0))
+        gym.set_rigid_body_color(env, actor_handle, elbow_link_indexes[1], gymapi.MESH_VISUAL_AND_COLLISION, gymapi.Vec3(1.0, 1.0, 1.0))
+
+num_env = len(envs)
+
+dof_state = gym.acquire_dof_state_tensor(sim)
+dof_state_tensor = gymtorch.wrap_tensor(dof_state)
+dof_state_tensor_view = dof_state_tensor.view(num_env, -1, 2)
+dof_state_tensor_view[:, elbow_indexes, 0] = elbow_target
+gym.set_dof_state_tensor(sim, gymtorch.unwrap_tensor(dof_state_tensor))
+
+frame_no = 0
 
 while not gym.query_viewer_has_closed(viewer):
     # step the physics
-    gym.simulate(sim)
+    if frame_no == 0:
+        gym.simulate(sim)
+    if frame_no == 10:
+        rigid_body_state = gym.acquire_rigid_body_state_tensor(sim)
+        rigid_body_state_tensor = gymtorch.wrap_tensor(rigid_body_state).view(num_env, -1, 13)
+        feet_poses = rigid_body_state_tensor[:, ankle_indexes, :3]
+        feet_distance = torch.norm(feet_poses[:,0,:] - feet_poses[:, 1, :], p=2, dim=1)
+        print(f"feet_distances = {feet_distance}") # =0.405
+
     gym.fetch_results(sim, True)
 
     # update the viewer
@@ -140,6 +186,7 @@ while not gym.query_viewer_has_closed(viewer):
     # Wait for dt to elapse in real time.
     # This synchronizes the physics simulation with the rendering rate.
     gym.sync_frame_time(sim)
+    frame_no+=1
 
 print("Done")
 
